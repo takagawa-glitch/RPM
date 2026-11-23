@@ -213,7 +213,7 @@ export function migrate(m) {
 
 /* ---------- 連続達成・連続未達成 ---------- */
 /** その日、進行中の教材すべてでノルマを達成したか（true / false）。進行中の教材がなければ null */
-function allMet(mats, day) {
+export function allMet(mats, day) {
   const act = mats.filter(m => { const s = dayStatus(m, day); return s !== 'none' && s !== 'done'; });
   if (!act.length) return null;
   return act.every(m => dayStatus(m, day) === 'full');
@@ -239,6 +239,49 @@ export function missStreak(mats, d) {
     else break; // 達成した日・開始前の日で止める
   }
   return n;
+}
+
+/* ---------- ガレージ（連続達成で乗り物が育つ） ----------
+   ノルマを全部達成した日ごとに「走行距離」が増え、距離で乗り物が進化する。
+   - 進む距離 = 10km + 連続ボーナス（連続2日目から1日ごとに+1km、最大+20km）
+   - 達成できなかった日: 2日目までは見た目が弱るだけ。3日続けてからは1日15kmずつ減る。
+     ただし、いちばん遠くまで走った距離の半分より下には減らない（ゼロには戻らない）。
+   - やる分のない日（開始前・休み・区切り待ち）は数えない。今日はノルマを達成したときだけ数える。 */
+export const STAGES = [
+  { key: 'tricycle', name: '三輪車', km: 0 },
+  { key: 'bicycle', name: '自転車', km: 30 },
+  { key: 'scooter', name: '原付', km: 100 },
+  { key: 'kei', name: '軽自動車', km: 250 },
+  { key: 'compact', name: 'コンパクトカー', km: 500 },
+  { key: 'sedan', name: 'セダン', km: 900 },
+  { key: 'sports', name: 'スポーツカー', km: 1500 },
+  { key: 'super', name: 'スーパーカー', km: 2500 },
+  { key: 'racing', name: 'レーシングカー', km: 4000 }
+];
+export const GAIN_BASE = 10, GAIN_BONUS_MAX = 20, LOSS_PER_DAY = 15, LOSS_AFTER = 3;
+export const stageOf = km => { let i = 0; STAGES.forEach((s, j) => { if (km >= s.km) i = j; }); return i; };
+export function journey(mats, d) {
+  let km = 0, maxKm = 0, streakN = 0, miss = 0, best = 0, lastGain = 0, lastLoss = 0;
+  const first = mats.reduce((a, m) => (a && a < m.start ? a : m.start), null);
+  for (let day = first; first && day <= d; day = addDays(day, 1)) {
+    const r = allMet(mats, day);
+    if (day === d && r !== true) break;   // 今日は達成したときだけ数える
+    if (r === null) continue;             // やる分のない日
+    if (r === true) {
+      streakN++; miss = 0;
+      lastGain = GAIN_BASE + Math.min(streakN - 1, GAIN_BONUS_MAX);
+      km += lastGain; lastLoss = 0;
+    } else {
+      streakN = 0; miss++;
+      if (miss >= LOSS_AFTER) { const floor = Math.floor(maxKm / 2); lastLoss = Math.min(LOSS_PER_DAY, Math.max(0, km - floor)); km -= lastLoss; }
+    }
+    maxKm = Math.max(maxKm, km); best = Math.max(best, streakN);
+  }
+  const i = stageOf(km);
+  const next = STAGES[i + 1] || null;
+  return { km, maxKm, streak: streakN, miss, best, lastGain, lastLoss, stage: i, next,
+    toNext: next ? next.km - km : 0, progress: next ? (km - STAGES[i].km) / (next.km - STAGES[i].km) : 1,
+    nextGain: GAIN_BASE + Math.min(streakN, GAIN_BONUS_MAX) };
 }
 
 /* ---------- 入力チェック ---------- */

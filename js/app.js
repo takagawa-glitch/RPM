@@ -1,8 +1,9 @@
 // RPM の画面。計算は plan.js、保存は store.js。
 // 目標（例: 社労士試験・試験日）の中に教材をまとめる。教材の目標日は、試験日と同じにするか、教材ごとに決める。
 // 教材は周回型: p.1 から最後まで回り、2周目、3周目……と後の周ほど速く回る（plan.js）。
-import * as P from './plan.js?v=20261104f';
-import { createStore, cloudAvailable, authMessage } from './store.js?v=20261104f';
+import * as P from './plan.js?v=20261124a';
+import { createStore, cloudAvailable, authMessage } from './store.js?v=20261124a';
+import { vehicleSvg, tachoSvg, rpmOf } from './garage.js?v=20261124a';
 
 const WD = ['日', '月', '火', '水', '木', '金', '土'];
 const md = s => { const d = P.toDate(s); return `${d.getMonth() + 1}/${d.getDate()}`; };
@@ -19,12 +20,12 @@ const SEN = ['労基・安衛', '労災', '雇用', '労一', '社一', '健保'
 const KINDS = { taku: { label: '択一式（模試・本試験）', max: 70, subj: TAKU, per: 10, cut: 4 }, sen: { label: '選択式（模試・本試験）', max: 40, subj: SEN, per: 5, cut: 3 }, ans: { label: '答練・小テスト', max: '', subj: null } };
 const WEIGHT_OPTS = [0, 0.5, 1, 1.5, 2, 2.5, 3];
 const newId = p => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
-// 版: index.html で読み込むときの ?v= の値（例: 20261104f → 2026.11.04d）。更新のたびに変える（CLAUDE.md の「更新するとき」）
+// 版: index.html で読み込むときの ?v= の値（例: 20261124a → 2026.11.04d）。更新のたびに変える（CLAUDE.md の「更新するとき」）
 const VER_RAW = new URL(import.meta.url).searchParams.get('v') || '';
 const verText = v => (/^\d{8}/.test(v) ? `${v.slice(0, 4)}.${v.slice(4, 6)}.${v.slice(6, 8)}${v.slice(8)}` : (v || '開発中'));
 const VERSION = verText(VER_RAW);
 
-const ui = { newVer: '', view: 'home', id: null, confirmDel: false, formErr: '', acctMsg: '', acctErr: '', busy: false, presetGoal: null, scorePrefill: null, pendingImport: null };
+const ui = { levelMsg: null, garageAnimated: false, newVer: '', view: 'home', id: null, confirmDel: false, formErr: '', acctMsg: '', acctErr: '', busy: false, presetGoal: null, scorePrefill: null, pendingImport: null };
 // 記録が届いたら描き直す（入力中の登録画面は消さない）
 const store = createStore(() => { if (ui.view !== 'form' && ui.view !== 'goalform') render(); });
 
@@ -289,6 +290,72 @@ function scoresPanel(g, d) {
   </section>`;
 }
 
+/* ---------- ガレージ（連続達成で乗り物が育つ） ---------- */
+const GARAGE_KEY = 'rpm-garage-stage';
+const seenStage = () => { try { const v = localStorage.getItem(GARAGE_KEY); return v === null ? null : Number(v); } catch (e) { return null; } };
+const setSeenStage = i => { try { localStorage.setItem(GARAGE_KEY, String(i)); } catch (e) { /* 保存できなくても表示は続ける */ } };
+function garageStatus(j) {
+  if (j.miss >= P.LOSS_AFTER) return `<div class="g-warn bad">${j.miss}日続けてできていません。走行距離が1日${P.LOSS_PER_DAY}kmずつ減っています。今日達成すれば止まります。</div>`;
+  if (j.miss > 0) return `<div class="g-warn">ガス欠ぎみ… ${P.LOSS_AFTER - j.miss}日後から走行距離が減り始めます。今日達成すれば元気に戻ります。</div>`;
+  return '';
+}
+function garageCard(mats, d) {
+  const j = P.journey(mats, d);
+  const st = P.STAGES[j.stage];
+  // 前に見た乗り物と比べて、進化（または後退）していたら、閉じるまでお知らせを出す
+  const seen = seenStage();
+  if (seen === null) setSeenStage(j.stage);
+  else if (j.stage !== seen) { ui.levelMsg = { from: seen, to: j.stage }; setSeenStage(j.stage); }
+  const lm = ui.levelMsg;
+  const celebrate = lm ? `<div class="g-up${lm.to < lm.from ? ' down' : ''}">${lm.to > lm.from ? `進化しました！ ${esc(P.STAGES[lm.from].name)} → <b>${esc(P.STAGES[lm.to].name)}</b>` : `走行距離が減って ${esc(P.STAGES[lm.to].name)} に戻りました。続ければまた進化します。`} <button class="btn ghost sm" data-act="levelok">閉じる</button></div>` : '';
+  const anim = !ui.garageAnimated; ui.garageAnimated = true;
+  const rpm = rpmOf(j.streak, j.miss);
+  return `<section class="garage${j.miss ? ' tired' : ''}${lm && lm.to > lm.from ? ' leveled' : ''}${anim ? ' anim' : ''}">
+    ${celebrate}
+    <div class="g-car">${vehicleSvg(st.key, { weak: j.miss > 0 })}<div class="g-road"></div></div>
+    <div class="g-info">
+      <span class="label">ガレージ</span>
+      <h2>${esc(st.name)}</h2>
+      <div class="g-km"><b class="num">${j.km.toLocaleString()}</b> km 走行</div>
+      ${j.next ? `<div class="bar g-bar"><i style="width:${Math.round(j.progress * 100)}%"></i></div>
+      <div class="sub">次の「${esc(j.next.name)}」まで あと <b class="num">${j.toNext}</b>km。今日ノルマを達成すると +${j.nextGain}km</div>` : '<div class="sub">いちばん速い乗り物です。この調子で試験まで走りきりましょう。</div>'}
+      ${garageStatus(j)}
+      <button class="btn ghost sm g-more" data-act="garage">ガレージを見る →</button>
+    </div>
+    <div class="g-tacho">${tachoSvg(rpm)}<div class="g-rpm"><b class="num">${rpm.toLocaleString()}</b> rpm</div><div class="sub">${j.miss ? 'アイドリング中' : `連続 ${j.streak} 日`}</div></div>
+  </section>`;
+}
+function garageView() {
+  const d = P.todayStr();
+  const mats = allMats();
+  const j = P.journey(mats, d);
+  const cards = P.STAGES.map((s, i) => {
+    const got = i <= j.stage;
+    return `<div class="g-item${got ? '' : ' lock'}${i === j.stage ? ' now' : ''}">${vehicleSvg(s.key, { locked: !got, size: 'sm' })}
+      <b>${got ? esc(s.name) : '？？？'}</b><span class="sub">${s.km.toLocaleString()}km〜${got ? '' : `（あと ${(s.km - j.km).toLocaleString()}km）`}</span></div>`;
+  }).join('');
+  return `${header()}
+  <div class="dhead"><button class="btn ghost" data-act="home">← 一覧へ</button></div>
+  <h1 class="ptitle">ガレージ</h1>
+  ${mats.length ? garageCard(mats, d).replace('<button class="btn ghost sm g-more" data-act="garage">ガレージを見る →</button>', '') : ''}
+  <div class="stats">
+    <div class="stat"><span class="label">走行距離</span><span class="v num">${j.km.toLocaleString()}<small>km</small></span><span class="s">いちばん遠く ${j.maxKm.toLocaleString()}km</span></div>
+    <div class="stat"><span class="label">いまの連続</span><span class="v num">${j.streak}<small>日</small></span><span class="s">${j.miss ? `できていない日 ${j.miss}日` : '今日も続けよう'}</span></div>
+    <div class="stat"><span class="label">いちばん長い連続</span><span class="v num">${j.best}<small>日</small></span><span class="s">これまでの記録</span></div>
+    <div class="stat"><span class="label">乗り物</span><span class="v num">${j.stage + 1}<small>/ ${P.STAGES.length}</small></span><span class="s">${esc(P.STAGES[j.stage].name)}</span></div>
+  </div>
+  <section class="panel"><h2>乗り物の進化</h2><div class="g-list">${cards}</div></section>
+  <section class="panel"><h2>ルール</h2>
+    <ul class="g-rules">
+      <li>その日のノルマを<b>全部の教材で達成</b>すると、走行距離が増えます。1日 ${P.GAIN_BASE}km ＋ 連続ボーナス（連続2日目から1日ごとに +1km、最大 +${P.GAIN_BONUS_MAX}km）。</li>
+      <li>走行距離が増えると、乗り物が進化します。</li>
+      <li>メーターの回転数は、連続日数に合わせて上がります（28日連続でレッドゾーン）。</li>
+      <li>できなかった日は、ガス欠ぎみになります。${P.LOSS_AFTER}日続けてできないと、1日 ${P.LOSS_PER_DAY}km ずつ走行距離が減ります（いちばん遠くまで走った距離の半分より下には減りません）。</li>
+      <li>休みの日・区切り待ちの日など、やる分のない日は数えません。今日の分は、ノルマを達成した時点で増えます。</li>
+    </ul>
+  </section>`;
+}
+
 /* ---------- 画面 ---------- */
 /** 連続達成の日数。できなかった日が続いているときは「-3日」のようにマイナスで赤く出す（ユーザーの指示） */
 function streakHtml(mats, d) {
@@ -381,7 +448,7 @@ function home() {
     </div>`;
   }
   const loose = mats.filter(m => !goalOf(m));
-  return header() + nag(mats, d)
+  return header() + (mats.length ? garageCard(mats, d) : '') + nag(mats, d)
     + goals.map(g => goalSection(g, matsOfGoal(g), d)).join('')
     + (loose.length ? `<section class="gsec"><div class="ghead"><div class="gname"><h2>目標なし</h2><span class="sub">「設定を変える」から目標に入れられます</span></div></div><div class="cards">${loose.map(m => card(m, d)).join('')}</div></section>` : '')
     + `<div class="actions"><button class="btn" data-act="addgoal">＋ 目標を作る</button><button class="btn" data-act="add">＋ 教材を登録する</button></div>`;
@@ -744,7 +811,7 @@ function account() {
 function render() {
   const app = document.getElementById('app');
   const y = window.scrollY;
-  const views = { detail, form, goal: goalView, goalform: goalForm, account };
+  const views = { detail, form, goal: goalView, goalform: goalForm, account, garage: garageView };
   app.innerHTML = (views[ui.view] || home)() + `<footer class="foot">RPM 版 ${esc(VERSION)}</footer>`;
   if (ui.view === 'form') updatePreview();
   window.scrollTo(0, y);
@@ -769,6 +836,8 @@ document.addEventListener('click', e => {
   else if (act === 'edit') go('form', id);
   else if (act === 'editgoal') go('goalform', id);
   else if (act === 'account') go('account');
+  else if (act === 'garage') go('garage');
+  else if (act === 'levelok') { ui.levelMsg = null; render(); }
   else if (act === 'askdel') { ui.confirmDel = true; render(); }
   else if (act === 'nodel') { ui.confirmDel = false; render(); }
   else if (act === 'del') {

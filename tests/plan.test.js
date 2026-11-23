@@ -188,6 +188,36 @@ test('入力チェック: 区切り', () => {
   assert.ok(P.validateMaterial({ ...ok, sections: P.buildSections([{ name: '', count: 10, start: '2026-11-01' }, { name: 'B', count: 20, start: '2026-11-08' }]) }));
 });
 
+test('ガレージ: 達成した日ごとに距離が増え、連続ボーナスがつく', () => {
+  const m = simulate(base(), '2026-11-05'); // 11/1〜11/5 の5日すべて達成
+  const j = P.journey([m], '2026-11-06');   // 今日（11/6）はまだ
+  assert.equal(j.streak, 5);
+  assert.equal(j.km, 10 + 11 + 12 + 13 + 14);
+  assert.equal(j.stage, 1); // 60km は自転車（30km 以上・原付の 100km 未満）
+  assert.equal(j.toNext, 40);
+});
+
+test('ガレージ: できない日が2日までは減らず、3日目から1日15km減る。最高の半分より下には減らない', () => {
+  const m = simulate(base(), '2026-11-05'); // 60km
+  const at = d => P.journey([m], d);
+  assert.equal(at('2026-11-08').km, 60);      // 11/6・11/7 できず（2日）: 減らない
+  assert.equal(at('2026-11-08').miss, 2);
+  assert.equal(at('2026-11-09').km, 45);      // 11/8 で3日目: -15
+  assert.equal(at('2026-11-10').km, 30);      // -15（半分の30まで）
+  assert.equal(at('2026-11-12').km, 30);      // それ以上は減らない
+  // また達成すると、連続1日目の10kmから
+  const q = P.quota(m, '2026-11-12'); const w = P.where(m, q.gT);
+  const m2 = P.recordProgress(m, '2026-11-12', w.r, w.p).m;
+  assert.equal(P.journey([m2], '2026-11-12').km, 40);
+});
+
+test('ガレージ: 進化の段階', () => {
+  assert.equal(P.stageOf(0), 0);
+  assert.equal(P.stageOf(29), 0);
+  assert.equal(P.stageOf(30), 1);
+  assert.equal(P.stageOf(4000), P.STAGES.length - 1);
+});
+
 test('入力チェック', () => {
   const ok = { name: 'a', total: 10, start: '2026-11-01', target: '2026-12-01', reps: 3, speed: 0.5 };
   assert.equal(P.validateMaterial(ok), '');
