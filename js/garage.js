@@ -54,18 +54,22 @@ export function vehicleSvg(key, { weak = false, locked = false, size = '' } = {}
   return `<svg class="veh ${size}${weak ? ' weak' : ''}${locked ? ' locked' : ''}" viewBox="0 0 160 80" role="img" aria-hidden="true">${shape}</svg>`;
 }
 
-/** 回転数（rpm）。連続日数で上がり、28日連続でレッドゾーン。できなかった日はアイドリング */
-export const rpmOf = (streak, miss) => (miss > 0 ? 800 : Math.min(8000, 1000 + streak * 250));
+// 回転数の上限とレッドゾーン（ユーザーの指示で上限 11,000rpm）
+export const RPM_MAX = 11000, RPM_RED = 9000, RPM_STEP = 250;
+/** 回転数（rpm）。連続1日ごとに250rpm上がり、32日連続でレッドゾーン、40日で上限。できなかった日はアイドリング */
+export const rpmOf = (streak, miss) => (miss > 0 ? 800 : Math.min(RPM_MAX, 1000 + streak * RPM_STEP));
+/** レッドゾーン・上限に届く連続日数 */
+export const daysToRed = Math.ceil((RPM_RED - 1000) / RPM_STEP), daysToMax = Math.ceil((RPM_MAX - 1000) / RPM_STEP);
 
 /** タコメーター（半円のメーター） */
 export function tachoSvg(rpm) {
   const cx = 60, cy = 60, r = 48;
-  const pt = (v, rr = r) => { const a = Math.PI * (1 + v / 8000); return [cx + rr * Math.cos(a), cy + rr * Math.sin(a)]; };
+  const pt = (v, rr = r) => { const a = Math.PI * (1 + v / RPM_MAX); return [cx + rr * Math.cos(a), cy + rr * Math.sin(a)]; };
   const arc = (v1, v2) => { const [x1, y1] = pt(v1), [x2, y2] = pt(v2); return `M${x1.toFixed(1)} ${y1.toFixed(1)} A${r} ${r} 0 0 1 ${x2.toFixed(1)} ${y2.toFixed(1)}`; };
-  const ticks = [0, 1, 2, 3, 4, 5, 6, 7, 8].map(k => { const [x1, y1] = pt(k * 1000, r - 2), [x2, y2] = pt(k * 1000, r - 9), [tx, ty] = pt(k * 1000, r - 17); return `<line class="tc-tick" x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}"/><text class="tc-num" x="${tx.toFixed(1)}" y="${(ty + 3).toFixed(1)}" text-anchor="middle">${k}</text>`; }).join('');
-  const [nx, ny] = pt(Math.max(0, Math.min(8000, rpm)), r - 6);
+  const ticks = [...Array(RPM_MAX / 1000 + 1).keys()].map(k => { const [x1, y1] = pt(k * 1000, r - 2), [x2, y2] = pt(k * 1000, r - 9), [tx, ty] = pt(k * 1000, r - 17); return `<line class="tc-tick" x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}"/><text class="tc-num" x="${tx.toFixed(1)}" y="${(ty + 3).toFixed(1)}" text-anchor="middle">${k}</text>`; }).join('');
+  const [nx, ny] = pt(Math.max(0, Math.min(RPM_MAX, rpm)), r - 6);
   return `<svg class="tacho" viewBox="0 0 120 70" role="img" aria-label="回転数 ${rpm} rpm">
-    <path class="tc-arc" d="${arc(0, 6500)}"/><path class="tc-red" d="${arc(6500, 8000)}"/>
+    <path class="tc-arc" d="${arc(0, RPM_RED)}"/><path class="tc-red" d="${arc(RPM_RED, RPM_MAX)}"/>
     ${ticks}
     <line class="tc-needle" x1="${cx}" y1="${cy}" x2="${nx.toFixed(1)}" y2="${ny.toFixed(1)}"/><circle class="tc-hub" cx="${cx}" cy="${cy}" r="4"/>
     <text class="tc-unit" x="${cx}" y="${cy - 14}" text-anchor="middle">×1000rpm</text>
