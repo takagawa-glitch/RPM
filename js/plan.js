@@ -74,21 +74,36 @@ export const sectionAt = (m, p) => { const ss = sectionsOf(m); return ss ? ss.fi
 
 /* ---------- 曜日ごとの量 ----------
    dayWeights = [日, 月, 火, 水, 木, 金, 土] の比率（0 は休み）。無ければ毎日同じ。 */
-export function dayWeight(m, day) {
+const rawWeight = (m, wd) => {
   const w = m.dayWeights;
   if (!Array.isArray(w) || w.length !== 7) return 1;
-  const v = Number(w[toDate(day).getDay()]);
+  const v = Number(w[wd]);
   return Number.isFinite(v) && v >= 0 ? v : 1;
+};
+/** 日 asOf の時点での「復習の曜日」（0=日〜6=土）。
+    reviewHist = [{ from, days }]。設定した日より前の計算は変えない（過去の達成が後から変わらないように） */
+export function reviewDaysAt(o, asOf) {
+  let days = [];
+  for (const h of (o.reviewHist || []).slice().sort((a, b) => (a.from < b.from ? -1 : 1))) if (h.from <= asOf) days = h.days || [];
+  return days;
 }
-/** from〜to（両端を含む）の比率の合計 */
-export function weightSum(m, from, to) {
+/** 復習の曜日の設定を、日 d から変えた新しい履歴（変わらなければそのまま） */
+export function setReviewDays(hist, d, days) {
+  const cur = reviewDaysAt({ reviewHist: hist }, d);
+  if (cur.length === days.length && cur.every(x => days.includes(x))) return hist || [];
+  return [...(hist || []).filter(h => h.from !== d), { from: d, days }];
+}
+/** 新しい分を進める比率。復習の曜日は 0 */
+const newWeight = (m, wd, asOf) => (reviewDaysAt(m, asOf).includes(wd) ? 0 : rawWeight(m, wd));
+export const dayWeight = (m, day, asOf = day) => newWeight(m, toDate(day).getDay(), asOf);
+/** from〜to（両端を含む）の比率の合計。asOf の時点の復習の曜日で数える */
+export function weightSum(m, from, to, asOf = from) {
   const n = diffDays(from, to) + 1;
   if (n <= 0) return 0;
-  const w = m.dayWeights;
-  if (!Array.isArray(w) || w.length !== 7) return n;
-  const week = [0, 1, 2, 3, 4, 5, 6].reduce((a, i) => a + Math.max(0, Number(w[i]) || 0), 0);
-  let sum = Math.floor(n / 7) * week;
-  for (let i = 0, d = addDays(from, Math.floor(n / 7) * 7); i < n % 7; i++, d = addDays(d, 1)) sum += dayWeight(m, d);
+  const ws = [0, 1, 2, 3, 4, 5, 6].map(i => newWeight(m, i, asOf));
+  const wd0 = toDate(from).getDay();
+  let sum = Math.floor(n / 7) * ws.reduce((a, b) => a + b, 0);
+  for (let i = 0; i < n % 7; i++) sum += ws[(wd0 + i) % 7];
   return sum;
 }
 
@@ -97,28 +112,64 @@ export function quota(m, d) {
   const T = TU(m);
   const g0 = posBefore(m, d);
   if (g0 >= T) return { g0, gT: T, units: 0, daysLeft: 0, finished: true };
-  const eff = d < m.start ? m.start : d;
+  let eff = d < m.start ? m.start : d;
+  if (d < m.start) for (let i = 0; i < 6 && dayWeight(m, eff, d) === 0; i++) eff = addDays(eff, 1); // 開始日が休み・復習の曜日なら、最初に進める日
   const overdue = d > m.target;
   const base = { g0, daysLeft: Math.max(1, diffDays(eff, m.target) + 1), overdue, beforeStart: d < m.start };
+  if (isReviewDay(m, d)) return { ...base, gT: g0, units: 0, review: true };
   // 1周目は、開始日が来た区切りまで
   const cap = sectionsOf(m) && g0 < m.total ? availableAt(m, eff) : T;
   if (cap <= g0) return { ...base, gT: g0, units: 0, waiting: true, next: nextSection(m, eff) };
-  const wToday = dayWeight(m, eff);
+  const wToday = dayWeight(m, eff, d);
   if (!overdue && wToday === 0) return { ...base, gT: g0, units: 0, rest: true };
   // 残りの負担を、今日から目標日までの曜日の比率で分ける
   const W = workAt(m, T), w0 = workAt(m, g0);
-  const wsum = overdue ? 1 : weightSum(m, eff, m.target);
+  const wsum = overdue ? 1 : weightSum(m, eff, m.target, d);
   const share = overdue ? 1 : (wsum > 0 ? wToday / wsum : 1);
   let target = posAt(m, w0 + (W - w0) * share);
   // 区切りがあるときは、いま開いている分を、次の区切りが始まる前日までに終える量にする
   const nx = g0 < m.total ? nextSection(m, eff) : null;
   if (nx && !overdue) {
-    const wn = weightSum(m, eff, addDays(nx.start, -1));
+    const wn = weightSum(m, eff, addDays(nx.start, -1), d);
     target = Math.max(target, wn > 0 ? g0 + (cap - g0) * wToday / wn : cap);
   }
   const gT = Math.min(cap, Math.max(Math.ceil(target - 1e-6), g0 + 1));
   return { ...base, gT, units: gT - g0 };
 }
+/* ---------- 復習の曜日 ----------
+   復習の曜日は新しい分を出さず、いまの周で進めた範囲を先頭から順に、前回の続きから出す。
+   最後まで行ったら先頭に戻る。周が変わったばかりで進みがないときは、前の周の全部が範囲。
+   量 = その曜日に普段どおり進めたときの負担 ÷ 復習1ページの負担（その周の半分とみなす）。
+   記録は reviews = { 日付: { r 周, from, to } }。周回の進み（回転数）は変えない。 */
+export const REVIEW_COST = 0.5;
+export const isReviewDay = (m, d) => d >= m.start && d <= m.target && reviewDaysAt(m, d).includes(toDate(d).getDay());
+export function reviewQuota(m, d) {
+  const none = { units: 0, done: 0 };
+  const g0 = posBefore(m, d);
+  if (!isReviewDay(m, d) || g0 <= 0 || g0 >= TU(m)) return none;
+  const inRound = g0 % m.total;
+  const r = inRound ? Math.floor(g0 / m.total) + 1 : g0 / m.total;
+  const pool = inRound || m.total;
+  const last = Object.entries(m.reviews || {}).filter(([k]) => k < d).sort((a, b) => (a[0] < b[0] ? -1 : 1)).pop();
+  const from = last && last[1].r === r && last[1].to < pool ? last[1].to + 1 : 1;
+  const w = rawWeight(m, toDate(d).getDay());
+  const share = (workAt(m, TU(m)) - workAt(m, g0)) * w / (weightSum(m, d, m.target, d) + w);
+  const amount = Math.max(1, Math.ceil(share / (weight(m, r) * REVIEW_COST) - 1e-6));
+  const to = Math.min(pool, from + amount - 1);
+  const rec = (m.reviews || {})[d];
+  return { r, from, to, pool, units: to - from + 1, done: rec ? Math.max(0, rec.to - from + 1) : 0 };
+}
+/** 復習の曜日 d に p まで復習した。戻り値 { m } か { error } */
+export function recordReview(m0, d, p) {
+  const q = reviewQuota(m0, d);
+  if (!q.units) return { error: 'この日は復習の範囲がありません' };
+  if (Object.keys(m0.reviews || {}).some(k => k > d)) return { error: 'この日より後の復習の記録があります。後の日を取り消してから入れてください' };
+  if (!Number.isInteger(p) || p < q.from || p > q.pool) return { error: '復習の範囲の始まりから、これまでに進めたところまでの番号を入れてください' };
+  return { m: { ...m0, reviews: { ...(m0.reviews || {}), [d]: { r: q.r, from: q.from, to: p } } } };
+}
+/** 日 d の復習の記録を取り消す */
+export function undoReview(m0, d) { const reviews = { ...(m0.reviews || {}) }; delete reviews[d]; return { m: { ...m0, reviews } }; }
+
 /** 昨日の終わりの位置と、最初の計画との差（＋は先行。単位はページ） */
 export function pace(m, d) {
   if (d <= m.start) return null;
@@ -131,6 +182,10 @@ export function pace(m, d) {
 export function dayStatus(m, d) {
   if (d < m.start) return 'none';
   if (posBefore(m, d) >= TU(m)) return 'done';
+  if (isReviewDay(m, d)) {
+    const v = reviewQuota(m, d);
+    return v.units === 0 ? 'none' : v.done >= v.units ? 'full' : v.done > 0 ? 'part' : 'zero';
+  }
   const q = quota(m, d);
   if (q.units === 0) return 'none'; // 休みの日・次の区切りを待っている日
   const done = posThrough(m, d) - q.g0;
@@ -172,6 +227,8 @@ export function pageStates(m, d) {
   for (let p = 1; p <= m.total; p++) count[p] = Math.min(m.reps, full + (p <= rem ? 1 : 0));
   const q = quota(m, d);
   if (!q.finished) for (let u = Math.max(q.g0, g) + 1; u <= q.gT; u++) mark[where(m, u).p] = 'today';
+  const v = reviewQuota(m, d);
+  if (v.units) for (let p = v.from + v.done; p <= v.to; p++) mark[p] = 'today';
   if (sectionsOf(m) && g < m.total) for (let p = availableAt(m, d) + 1; p <= m.total; p++) mark[p] = 'lock'; // まだ始まっていない区切り
   return { count, mark };
 }

@@ -219,6 +219,8 @@ input[readonly] { color: var(--muted); }
 .wds { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
 .wd { display: flex; flex-direction: column; align-items: center; gap: 2px; font-weight: 500 !important; }
 .wd select { padding: 6px 2px; text-align: center; }
+.field .wd-r { display: flex; align-items: center; gap: 3px; font-size: 12px; font-weight: 500; cursor: pointer; }
+.field .wd-r input { width: auto; padding: 0; }
 
 /* 予定 */
 .evs { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }

@@ -30,12 +30,14 @@ claude.ai のログインは使わない（ユーザーの指示）。
 ライブラリ: なし。Firebase SDK 10.12.2 は gstatic から、同期を使うときだけ読み込む。フォントは Google Fonts。
 
 ## データ
-目標1件 = `{ id, name, examDate(YYYY-MM-DD), dayWeights[日..土]|null, scoreTarget|null, phases[], events[], scores[], createdAt, updatedAt }`。
+目標1件 = `{ id, name, examDate(YYYY-MM-DD), dayWeights[日..土]|null, reviewHist[], scoreTarget|null, phases[], events[], scores[], createdAt, updatedAt }`。
 - `phases` = `{ name, from, to }`（全体スケジュールの時期の帯。app.js の `timeline`）。全体スケジュールの予定の行は、名前の最初の言葉（例: 山川答練）が3件以上なら1行、それ以外は「講座・模試など」（`eventRows`）。
 - `events` = `{ id, date, title, done }`。`scores` = `{ id, date, title, kind('taku'|'sen'|'ans'), score, max, subjects{科目名: 点} }`。科目と足切りの目安は app.js の `KINDS`（択一 各10点・4点未満、選択 各5点・3点未満）。
-- `dayWeights` は目標の教材の計算に渡す（app.js の `resolve`）。
+- `reviewHist` = `[{ from, days[0=日..6=土] }]`（復習の曜日の履歴）。設定した日より前の計算を変えないため、履歴で持つ（`reviewDaysAt`・`setReviewDays`）。
+- `dayWeights`・`reviewHist` は目標の教材の計算に渡す（app.js の `resolve`）。
 教材1件 = 1オブジェクト（`goalId` と `followGoal` を持つ。followGoal が true なら、計算の前に target を目標の examDate に置き換える＝app.js の `resolve`）:
-`{ id, goalId, followGoal, name, unit('p'|'q'|'k'＝回), total, start, target(YYYY-MM-DD), reps, speed, sections|null, createdAt, updatedAt, log }`
+`{ id, goalId, followGoal, name, unit('p'|'q'|'k'＝回), total, start, target(YYYY-MM-DD), reps, speed, sections|null, createdAt, updatedAt, log, reviews }`
+- `reviews` = `{ 'YYYY-MM-DD': { r 周, from, to } }`（復習の記録。番号は周の中の通し。周回の進みには入れない）。
 - `sections` = `[{ name, from, to, start }]`（科目ごとの区切り。from の順・開始日も同じ順か後）。
 - `log` = `{ 'YYYY-MM-DD': [周目, ページ] }`。その日の終わりにどこまで進んだか。
 - 2026-10-29 に「毎日復習（忘却曲線）」から「周回型」に変更。前の形の `batches`（と `intervals`）は `P.migrate` で1周目の進みとして読み替え、次に保存したときに新しい形になる。
@@ -55,6 +57,7 @@ claude.ai のログインは使わない（ユーザーの指示）。
 - `roundPlan`: 周ごとの終わった日／いまのペースでの終わる予定日。`pace`: 最初の計画（負担を毎日均等）との差。
 - 区切り: 1周目は `availableAt`（開始日が来た区切りの最後）まで。開いている分は次の区切りが始まる前日までに終える量と、全体を均等に割った量の多いほう。開いている分を終えたら `waiting`（ノルマ0）。
 - 曜日ごとの量: 残りの負担 × 今日の比率 ÷ 目標日までの比率の合計（`weightSum`）。比率0の日は `rest`（ノルマ0）。
+- 復習の曜日（ユーザーの指示 2026-12-01: 平日と日曜は新しい分、土曜は復習）: `quota` は `review: true`・ノルマ0（区切り待ちより優先）。`reviewQuota` がいまの周の範囲を前回の続きから出し、最後まで行くと先頭へ（周が変わった直後は前の周の全部）。量 = その曜日の比率で進めたときの負担 ÷（周の負担 × `REVIEW_COST` 0.5）。`dayStatus` は復習の量で判定する。目標日のあとは復習の日にしない。
 - `dayStatus`: ノルマ0の日（開始前・休み・区切り待ち）は 'none'（連続達成を途切れさせない）。その日のノルマを達成したら 'full'。`streak` は全教材が 'full' の日の連続数（今日が途中なら昨日から）。`missStreak` は昨日までノルマに届かなかった日（記録なし・一部）の連続数で、画面では「連続達成 -○日」と赤で出す（今日達成したら 0）。
 
 - ガレージ（`journey`）: 全教材のノルマを達成した日（`allMet` が true）ごとに 10km ＋ 連続ボーナス（連続2日目から +1km/日、最大 +20km）。達成できない日（false）が3日続くと1日15km減る（最高距離の半分が下限）。やる分のない日（null）は数えない。今日は達成したときだけ数える。距離で `STAGES`（9段階）が決まる。回転数（garage.js の `rpmOf`）は 1000＋連続日数×250（最大11000・レッドゾーン9000から。ユーザーの指示）、できない日は800。毎回、記録から計算し直す（保存しない）。

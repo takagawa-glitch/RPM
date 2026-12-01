@@ -1,9 +1,9 @@
 // RPM の画面。計算は plan.js、保存は store.js。
 // 目標（例: 社労士試験・試験日）の中に教材をまとめる。教材の目標日は、試験日と同じにするか、教材ごとに決める。
 // 教材は周回型: p.1 から最後まで回り、2周目、3周目……と後の周ほど速く回る（plan.js）。
-import * as P from './plan.js?v=20261124b';
-import { createStore, cloudAvailable, authMessage } from './store.js?v=20261124b';
-import { vehicleSvg, tachoSvg, rpmOf, daysToRed, daysToMax, RPM_MAX } from './garage.js?v=20261124b';
+import * as P from './plan.js?v=20261201a';
+import { createStore, cloudAvailable, authMessage } from './store.js?v=20261201a';
+import { vehicleSvg, tachoSvg, rpmOf, daysToRed, daysToMax, RPM_MAX } from './garage.js?v=20261201a';
 
 const WD = ['日', '月', '火', '水', '木', '金', '土'];
 const md = s => { const d = P.toDate(s); return `${d.getMonth() + 1}/${d.getDate()}`; };
@@ -20,7 +20,7 @@ const SEN = ['労基・安衛', '労災', '雇用', '労一', '社一', '健保'
 const KINDS = { taku: { label: '択一式（模試・本試験）', max: 70, subj: TAKU, per: 10, cut: 4 }, sen: { label: '選択式（模試・本試験）', max: 40, subj: SEN, per: 5, cut: 3 }, ans: { label: '答練・小テスト', max: '', subj: null } };
 const WEIGHT_OPTS = [0, 0.5, 1, 1.5, 2, 2.5, 3];
 const newId = p => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
-// 版: index.html で読み込むときの ?v= の値（例: 20261124b → 2026.11.04d）。更新のたびに変える（CLAUDE.md の「更新するとき」）
+// 版: index.html で読み込むときの ?v= の値（例: 20261201a → 2026.11.04d）。更新のたびに変える（CLAUDE.md の「更新するとき」）
 const VER_RAW = new URL(import.meta.url).searchParams.get('v') || '';
 const verText = v => (/^\d{8}/.test(v) ? `${v.slice(0, 4)}.${v.slice(4, 6)}.${v.slice(6, 8)}${v.slice(8)}` : (v || '開発中'));
 const VERSION = verText(VER_RAW);
@@ -35,7 +35,7 @@ const goalOf = m => (m.goalId ? goalById(m.goalId) : null);
 /** 試験日に合わせる教材は、目標日を試験日に置き換えて計算する */
 // 前の形（毎日復習）の記録は、1周目の進みとして読み替える（次に保存したときに新しい形で保存される）
 // 目標の「曜日ごとの量」も教材の計算に渡す
-const resolve = m0 => { const m = P.migrate(m0); const g = goalOf(m); if (!g) return m; return { ...m, target: m.followGoal ? g.examDate : m.target, dayWeights: g.dayWeights || null }; };
+const resolve = m0 => { const m = P.migrate(m0); const g = goalOf(m); if (!g) return { ...m, dayWeights: null, reviewHist: null }; return { ...m, target: m.followGoal ? g.examDate : m.target, dayWeights: g.dayWeights || null, reviewHist: g.reviewHist || null }; };
 const allMats = () => store.mats.map(resolve).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
 const byId = id => { const m = store.mats.find(x => x.id === id); return m ? resolve(m) : null; };
 const goalsSorted = () => store.goals.slice().sort((a, b) => (a.examDate < b.examDate ? -1 : a.examDate > b.examDate ? 1 : (a.createdAt || 0) - (b.createdAt || 0)));
@@ -140,12 +140,15 @@ function roundsPanel(m, d, withList = true) {
 function today(m, d) {
   const q = P.quota(m, d);
   const done = Math.max(0, P.posThrough(m, d) - q.g0);
-  return { q, done, left: Math.max(0, q.units - done), finished: P.isFinished(m, d) };
+  const finished = P.isFinished(m, d);
+  if (q.review) { const v = P.reviewQuota(m, d); return { q, v, units: v.units, done: v.done, left: Math.max(0, v.units - v.done), finished }; } // 復習の曜日
+  return { q, v: null, units: q.units, done, left: Math.max(0, q.units - done), finished };
 }
 function statusPill(m, d) {
   const t = today(m, d);
   if (t.finished) return '<span class="pill rev">完了</span>';
   if (t.q.beforeStart) return `<span class="pill muted">${md(m.start)}から開始</span>`;
+  if (t.v) return !t.v.units ? '<span class="pill muted">復習の日（範囲なし）</span>' : t.left ? `<span class="pill hot">復習 あと ${t.left}${uw(m)}</span>` : '<span class="pill good">今日の復習は完了</span>';
   if (t.q.rest) return '<span class="pill muted">休みの日</span>';
   if (t.q.waiting) return `<span class="pill good">${t.q.next ? `次は${md(t.q.next.start)}から` : '開いている分は完了'}</span>`;
   let s;
@@ -170,7 +173,47 @@ function daysTo(date, d) {
 const local = (m, p) => { const sec = P.sectionAt(m, p); return sec ? { sec, n: p - sec.from + 1 } : { sec: null, n: p }; };
 const lpos = (m, p) => { const l = local(m, p); return `${l.sec ? `［${esc(l.sec.name)}］` : ''}${pos(m, l.n)}`; };
 const at = (m, u) => { const w = P.where(m, u); return `${w.r}周目 ${lpos(m, w.p)}`; };
+/** 復習の日の表示。新しい分も進めたいときの記録欄は、開くと出る */
+function reviewBlock(m, d, t) {
+  const v = t.v;
+  const extra = `<details class="evall"><summary>新しい分も進める</summary>${recForm(m, d, false)}</details>`;
+  if (!v.units) return `<div class="task"><div class="task-h"><span class="label">今日の復習</span></div><div class="sub">今日は復習の日です。まだ進めた範囲がないので、復習はありません。</div>${extra}</div>`;
+  return `<div class="task">
+    <div class="task-h"><span class="label">今日の復習</span>${t.left ? '' : '<span class="ok">✓ 達成</span>'}</div>
+    <div class="big"><span class="n num">${v.units}</span><span class="u">${uw(m)}</span></div>
+    <div class="rg"><b>${lpos(m, v.from)}</b> から <b>${lpos(m, v.to)}</b> まで</div>
+    <div class="bar" title="今日の復習 ${v.done}/${v.units}"><i style="width:${Math.min(100, Math.round(v.done / v.units * 100))}%"></i></div>
+    ${reviewForm(m, d, v)}${extra}
+  </div>`;
+}
+function reviewForm(m, d, v) {
+  const ss = P.sectionsOf(m);
+  const cur = local(m, v.to);
+  const secs = ss ? ss.map((sec, i) => [sec, i]).filter(([sec]) => sec.to >= v.from && sec.from <= v.pool) : null;
+  return `<form class="rec" data-rev="${m.id}" data-day="${d}">
+    ${secs ? `<select id="vs-${m.id}-${d}" aria-label="区切り">${secs.map(([sec, i]) => `<option value="${i}"${sec === cur.sec ? ' selected' : ''}>${esc(sec.name)}</option>`).join('')}</select>` : ''}
+    <span class="lbl">${m.unit === 'q' ? '問' : m.unit === 'k' ? '第' : 'p.'}</span>
+    <input type="number" id="vp-${m.id}-${d}" min="1" inputmode="numeric" placeholder="${cur.n}" aria-label="どこまで復習したか">
+    <span class="lbl">${m.unit === 'k' ? '回' : ''}まで復習した</span>
+    <button class="btn primary" type="submit">復習を記録</button>
+  </form>`;
+}
+/** 教材の画面: 復習の記録と、記録し忘れた直近の復習の日の入力 */
+function reviewPanel(m, d) {
+  const recs = Object.entries(m.reviews || {}).sort((a, b) => (a[0] < b[0] ? 1 : -1));
+  let day = null;
+  for (let i = 0; i < 7; i++) { const x = P.addDays(d, -i); if (P.isReviewDay(m, x) && P.reviewQuota(m, x).units) { day = x; break; } }
+  if (!recs.length && !day) return '';
+  const v = day ? P.reviewQuota(m, day) : null;
+  const rows = recs.map(([k, e]) => `<tr><td>${mdw(k)}</td><td>${lpos(m, Math.min(e.from, m.total))} から ${lpos(m, Math.min(e.to, m.total))} まで</td><td class="num">${e.to - e.from + 1}</td><td><button class="btn ghost sm" data-act="undorev" data-id="${m.id}" data-date="${k}">取り消す</button></td></tr>`).join('');
+  return `<section class="panel">
+    <h2>復習の記録 <span class="label">周回の進み（回転数）には入りません</span></h2>
+    ${day ? `<div class="sub">${mdw(day)}の復習: ${lpos(m, v.from)} から ${lpos(m, v.to)} まで（${v.done}/${v.units}${uw(m)}）</div>${reviewForm(m, day, v)}` : ''}
+    ${rows ? `<div class="table-scroll"><table class="log"><thead><tr><th>日付</th><th>復習したところ</th><th>量</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : ''}
+  </section>`;
+}
 function quotaBlock(m, d, t) {
+  if (t.v) return reviewBlock(m, d, t);
   if (t.q.rest) return `<div class="task"><div class="task-h"><span class="label">今日のノルマ</span></div><div class="sub">今日は休みの日です（目標の「曜日ごとの量」で0にしている曜日）。</div>${recForm(m, d, false)}</div>`;
   if (t.q.waiting) return `<div class="task"><div class="task-h"><span class="label">今日のノルマ</span><span class="ok">✓ 開いている分は完了</span></div>
     <div class="sub">いま解ける範囲は1周目を終えました。${t.q.next ? `次は <b>${mdw(t.q.next.start)}</b> から「${esc(t.q.next.name)}」が始まります。` : ''}</div>${recForm(m, d, false)}</div>`;
@@ -351,6 +394,7 @@ function garageView() {
       <li>走行距離が増えると、乗り物が進化します。</li>
       <li>メーターの回転数は、連続日数に合わせて上がります（${daysToRed}日連続でレッドゾーン、${daysToMax}日連続で最高の ${RPM_MAX.toLocaleString()}rpm）。</li>
       <li>できなかった日は、ガス欠ぎみになります。${P.LOSS_AFTER}日続けてできないと、1日 ${P.LOSS_PER_DAY}km ずつ走行距離が減ります（いちばん遠くまで走った距離の半分より下には減りません）。</li>
+      <li>復習の日は、復習の分を全部終えると達成です。</li>
       <li>休みの日・区切り待ちの日など、やる分のない日は数えません。今日の分は、ノルマを達成した時点で増えます。</li>
     </ul>
   </section>`;
@@ -386,7 +430,7 @@ async function checkNewVersion() {
   } catch (e) { /* 通信できないときは何もしない */ }
 }
 function nag(mats, d) {
-  const act = mats.filter(m => { const t = today(m, d); return !t.finished && !t.q.beforeStart && !t.q.rest && !t.q.waiting; });
+  const act = mats.filter(m => { const t = today(m, d); return !t.finished && !t.q.beforeStart && !t.q.rest && !t.q.waiting && !(t.v && !t.v.units); });
   if (!act.length) return '';
   const left = act.map(m => ({ m, t: today(m, d) })).filter(x => x.t.left);
   const st = P.streak(mats, d);
@@ -402,7 +446,7 @@ function nag(mats, d) {
   else if (h < 18) { lv = 2; msg = `まだ今日の分が残っています。${late || keep}`; }
   else if (h < 22) { lv = 3; msg = `夜になりました。${keep || late || '今からやりましょう。'}`; }
   else { lv = 4; msg = `今日が終わるまであと${24 - h}時間もありません。${keep}5分だけでも開きましょう。`; }
-  const list = left.map(x => `${esc(x.m.name)}（あと${x.t.left}${uw(x.m)}）`).join('、');
+  const list = left.map(x => `${esc(x.m.name)}（${x.t.v ? '復習 ' : ''}あと${x.t.left}${uw(x.m)}）`).join('、');
   return head + `<div class="nag lv${lv}"><b>${msg}</b><span>${list}</span></div>`;
 }
 function card(m, d) {
@@ -606,7 +650,7 @@ function detail() {
   <div class="dhead"><h1>${esc(m.name)}</h1>${statusPill(m, d)}</div>
   <div class="stats">
     <div class="stat"><span class="label">回転数</span><span class="v num">${(now / m.total).toFixed(2)}<small>/ ${m.reps}</small></span><span class="s">全体の ${Math.round(now / P.TU(m) * 100)}%</span></div>
-    <div class="stat"><span class="label">今日のノルマ</span><span class="v num">${t.finished ? '—' : t.q.units}<small>${t.finished ? '' : uw(m)}</small></span><span class="s">${t.finished ? '完了しました' : `あと ${t.left}${uw(m)}`}</span></div>
+    <div class="stat"><span class="label">${t.v ? '今日の復習' : '今日のノルマ'}</span><span class="v num">${t.finished ? '—' : t.units}<small>${t.finished ? '' : uw(m)}</small></span><span class="s">${t.finished ? '完了しました' : `あと ${t.left}${uw(m)}`}</span></div>
     <div class="stat"><span class="label">いまの位置</span><span class="v num" style="font-size:20px">${now ? at(m, now) : '未着手'}</span><span class="s">${esc(paceText(m, d)) || '—'}</span></div>
     <div class="stat"><span class="label">${g && m.followGoal ? '試験日' : '目標日'}</span><span class="v num">${md(m.target)}</span><span class="s">${daysTo(m.target, d)}</span></div>
   </div>
@@ -629,6 +673,7 @@ function detail() {
     ${recForm(m, d, true)}
     ${rows ? `<div class="table-scroll"><table class="log"><thead><tr><th>日付</th><th>進んだところ</th><th>その日の量</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : '<div class="sub">まだ記録がありません。</div>'}
   </section>
+  ${reviewPanel(m, d)}
   <section class="panel">
     <h2>設定</h2>
     ${P.sectionsOf(m) ? `<div class="table-scroll"><table class="log"><thead><tr><th>区切り</th><th>範囲</th><th>数</th><th>開始日</th></tr></thead><tbody>${P.sectionsOf(m).map(sec => `<tr><td>${esc(sec.name)}</td><td>${range(m, sec.from, sec.to)}</td><td class="num">${sec.to - sec.from + 1}</td><td>${mdw(sec.start)}</td></tr>`).join('')}</tbody></table></div>` : ''}
@@ -733,7 +778,7 @@ function goalForm() {
   const g = ui.id ? goalById(ui.id) : null;
   const v = g || { name: '', examDate: '' };
   const wts = Array.isArray(v.dayWeights) && v.dayWeights.length === 7 ? v.dayWeights : [1, 1, 1, 1, 1, 1, 1];
-  const wsel = i => `<label class="wd"><span>${WD[i]}</span><select id="g-w${i}" aria-label="${WD[i]}曜日の量">${WEIGHT_OPTS.map(o => `<option value="${o}"${Number(wts[i]) === o ? ' selected' : ''}>${o === 0 ? '休み' : `×${o}`}</option>`).join('')}</select></label>`;
+  const wsel = i => `<div class="wd"><span>${WD[i]}</span><select id="g-w${i}" aria-label="${WD[i]}曜日の量">${WEIGHT_OPTS.map(o => `<option value="${o}"${Number(wts[i]) === o ? ' selected' : ''}>${o === 0 ? '休み' : `×${o}`}</option>`).join('')}</select><label class="wd-r"><input type="checkbox" id="g-r${i}"${P.reviewDaysAt(v, P.todayStr()).includes(i) ? ' checked' : ''} aria-label="${WD[i]}曜日を復習の日にする">復習</label></div>`;
   return `${header()}
   <div class="dhead"><button class="btn ghost" data-act="${g ? 'goal' : 'home'}" data-id="${g ? g.id : ''}">← もどる</button></div>
   <section class="panel">
@@ -743,7 +788,7 @@ function goalForm() {
       <div class="field"><label for="g-exam">試験日</label><input id="g-exam" type="date" required value="${v.examDate}"><span class="hint">「試験日と同じ」にした教材は、この日に合わせて計画します。試験日を変えると、その教材の計画も組み直します。</span></div>
       <div class="field"><label for="g-target">択一式の目標点（任意）</label><input id="g-target" type="number" min="1" max="70" inputmode="numeric" value="${esc(v.scoreTarget || '')}" placeholder="例: 50"><span class="hint">点数の記録のグラフに線を引きます。</span></div>
       <div class="field full"><label>曜日ごとの量</label><div class="wds">${[1, 2, 3, 4, 5, 6, 0].map(wsel).join('')}</div>
-        <span class="hint">この目標の教材の、曜日ごとのノルマの比率です。「×2」の日は「×1」の日の2倍、「休み」の日はノルマが出ません。例: 平日×1、土日×2.5（平日2時間・土日5時間のとき）。</span></div>
+        <span class="hint">この目標の教材の、曜日ごとのノルマの比率です。「×2」の日は「×1」の日の2倍、「休み」の日はノルマが出ません。例: 平日×1、土日×2.5（平日2時間・土日5時間のとき）。「復習」にチェックした曜日は、新しい分を出さずに復習だけにします（比率は復習の量に使います）。チェックを変えても、昨日までの達成は変わりません。</span></div>
       <div class="field full"><label>時期（任意）</label>
         <span class="hint">全体スケジュールのいちばん上に矢印の帯で出ます。例: 基礎（11/4〜4/3）→ 2周目と弱点つぶし → 実戦 → 直前の仕上げ。</span>
         <div id="phrows">${(v.phases || []).map(f => phRow(f.name, f.from, f.to)).join('')}</div>
@@ -849,6 +894,7 @@ document.addEventListener('click', e => {
   else if (act === 'undoday') {
     saveMat(P.undoDay(m, b.dataset.date).m, `${mdw(b.dataset.date)}の記録を取り消しました`);
   }
+  else if (act === 'undorev') saveMat(P.undoReview(m, b.dataset.date).m, `${mdw(b.dataset.date)}の復習の記録を取り消しました`);
   else if (act === 'sample') addSample();
   else if (act === 'addph') document.getElementById('phrows').insertAdjacentHTML('beforeend', phRow());
   else if (act === 'delph') b.closest('.ph-row').remove();
@@ -883,6 +929,7 @@ document.addEventListener('submit', e => {
   if (f.id === 'loginform') return doLogin(e.submitter && e.submitter.dataset.mode);
   if (f.id === 'evform') return addEvent(f.dataset.goal);
   if (f.id === 'scoreform') return addScore(f.dataset.goal);
+  if (f.dataset.rev) return addReview(f.dataset.rev, f.dataset.day);
   const id = f.dataset.rec;
   const m = id && byId(id);
   if (!m) return;
@@ -909,7 +956,7 @@ document.addEventListener('submit', e => {
   saveMat(res.m, day !== P.todayStr() ? `${mdw(day)}の分を記録しました`
     : t.finished ? `${m.reps}回転、すべて終わりました！おつかれさまでした`
     : roundDone ? `${g / m.total}周目が終わりました！次は${g / m.total + 1}周目の${pos(m, 1)}からです`
-    : !t.left ? '今日のノルマ達成です' : `記録しました。今日はあと${t.left}${uw(m)}`);
+    : t.v ? '新しい分を記録しました。今日は復習の日です' : !t.left ? '今日のノルマ達成です' : `記録しました。今日はあと${t.left}${uw(m)}`);
 });
 document.addEventListener('input', e => {
   if (e.target.closest('#matform')) updatePreview();
@@ -969,18 +1016,41 @@ function saveGoalForm() {
     const bad = store.mats.find(m => m.goalId === old.id && m.followGoal && P.diffDays(m.start, examDate) < 1);
     if (bad) err = `教材「${bad.name}」の開始日（${md(bad.start)}）より後の日にしてください。`;
   }
-  if (err) { ui.formErr = err; render(); return; }
+  if (err) return toast(err); // 入力中の内容を消さないよう、描き直さずに知らせる
   const dayWeights = [0, 1, 2, 3, 4, 5, 6].map(i => Number(document.getElementById('g-w' + i).value));
   const scoreTarget = Number(document.getElementById('g-target').value) || null;
+  const revDays = [0, 1, 2, 3, 4, 5, 6].filter(i => document.getElementById('g-r' + i).checked);
+  const badRev = revDays.find(i => dayWeights[i] === 0);
+  if (badRev !== undefined) err = `${WD[badRev]}曜日は「休み」と「復習」の両方になっています。復習にするときは「×1」などを選んでください。`;
+  else if (dayWeights.some(w => w > 0) && dayWeights.every((w, i) => w === 0 || revDays.includes(i))) err = '新しい分を進める曜日がありません。どこかの曜日を、休みでも復習でもない日にしてください。';
+  const reviewHist = P.setReviewDays(old && old.reviewHist, P.todayStr(), revDays);
   if (!err && dayWeights.every(w => w === 0)) err = '曜日ごとの量が全部「休み」になっています。どこかの曜日を休み以外にしてください。';
   const phases = [...document.querySelectorAll('#phrows .ph-row')].map(r => ({ name: r.querySelector('.ph-name').value.trim(), from: r.querySelector('.ph-from').value, to: r.querySelector('.ph-to').value }));
   const badPh = phases.find(f => !f.name || !f.from || !f.to || f.to < f.from);
   if (!err && badPh) err = `時期「${badPh.name || '（名前なし）'}」の名前・はじめ・終わりを入れてください（終わりは、はじめと同じ日か後）。`;
-  if (err) { ui.formErr = err; render(); return; }
+  if (err) return toast(err); // 入力中の内容を消さないよう、描き直さずに知らせる
   phases.sort((a, b) => (a.from < b.from ? -1 : 1));
-  const g = old ? { ...old, name, examDate, dayWeights, scoreTarget, phases } : { id: newId('g'), createdAt: Date.now(), name, examDate, dayWeights, scoreTarget, phases, events: [], scores: [] };
+  const g = old ? { ...old, name, examDate, dayWeights, reviewHist, scoreTarget, phases } : { id: newId('g'), createdAt: Date.now(), name, examDate, dayWeights, reviewHist, scoreTarget, phases, events: [], scores: [] };
   save('goals', g, old ? '目標を保存しました。教材の計画を組み直しました' : `目標「${name}」を作りました。教材を登録しましょう`);
   if (old) go('goal', g.id); else go('form', null, { goal: g.id });
+}
+function addReview(id, day) {
+  const m = byId(id);
+  const raw = document.getElementById(`vp-${id}-${day}`).value.trim();
+  if (raw === '') return toast('どこまで復習したか、数字を入れてください');
+  let n = Number(raw);
+  const secSel = document.getElementById(`vs-${id}-${day}`);
+  if (secSel) { // 区切りの中の番号を全体の番号に直す
+    const sec = P.sectionsOf(m)[Number(secSel.value)];
+    const size = sec.to - sec.from + 1;
+    if (!Number.isInteger(n) || n < 1 || n > size) return toast(`「${sec.name}」は 1〜${size} の数字で入れてください`);
+    n = sec.from - 1 + n;
+  }
+  const v = P.reviewQuota(m, day);
+  const res = P.recordReview(m, day, n);
+  if (res.error) return toast(v.units ? `復習の番号は ${lpos(m, v.from)} から ${lpos(m, v.pool)} までで入れてください` : res.error);
+  const left = v.units - P.reviewQuota(res.m, day).done;
+  saveMat(res.m, left > 0 ? `復習を記録しました。あと${left}${uw(m)}` : '今日の復習は完了です');
 }
 function addEvent(gid) {
   const g = goalById(gid);

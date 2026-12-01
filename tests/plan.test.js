@@ -218,6 +218,93 @@ test('ガレージ: 進化の段階', () => {
   assert.equal(P.stageOf(4000), P.STAGES.length - 1);
 });
 
+/* ---- 復習の曜日（2026-11-07・14・21 は土曜） ---- */
+const SAT = [{ from: '2026-11-01', days: [6] }];
+const simRev = (m, until) => { // 毎日、出たとおりに（土曜は復習を）やる
+  for (let d = m.start; d <= until; d = P.addDays(d, 1)) {
+    const v = P.reviewQuota(m, d);
+    if (v.units) { m = P.recordReview(m, d, v.to).m; continue; }
+    const q = P.quota(m, d);
+    if (q.finished) break;
+    if (q.units) { const w = P.where(m, q.gT); m = P.recordProgress(m, d, w.r, w.p).m; }
+  }
+  return m;
+};
+
+test('復習の曜日: 土曜は新しい分が0で、ほかの日に回り、目標日までに終わる', () => {
+  const m = base({ speed: 1, reps: 1, total: 60, target: '2026-11-10', reviewHist: SAT }); // 10日のうち土曜1日
+  assert.equal(P.quota(m, '2026-11-07').units, 0);
+  assert.equal(P.quota(m, '2026-11-07').review, true);
+  assert.equal(P.quota(m, '2026-11-01').units, Math.ceil(60 / 9));
+  assert.equal(P.isFinished(simRev(m, '2026-11-10'), '2026-11-10'), true);
+  // 最終日が土曜でも、前日までに終わる
+  const sat = base({ speed: 1, reps: 1, total: 60, target: '2026-11-14', reviewHist: SAT });
+  assert.equal(P.isFinished(simRev(sat, '2026-11-13'), '2026-11-13'), true);
+});
+
+test('復習の曜日: 先頭から順に、前回の続きから出て、最後まで行くと先頭に戻る', () => {
+  let m = base({ reviewHist: SAT });
+  m = P.recordProgress(m, '2026-11-06', 1, 30).m;
+  const a = P.reviewQuota(m, '2026-11-07');
+  assert.equal(a.from, 1);
+  assert.equal(a.pool, 30);
+  assert.ok(a.units > 0 && a.units <= 30);
+  m = P.recordReview(m, '2026-11-07', 20).m;            // 20 まで復習
+  assert.equal(P.reviewQuota(m, '2026-11-14').from, 21); // 次は続きから
+  m = P.recordReview(m, '2026-11-14', 30).m;            // 最後まで
+  assert.equal(P.reviewQuota(m, '2026-11-21').from, 1);  // 先頭に戻る
+  assert.equal(P.posThrough(m, '2026-11-21'), 30);       // 周回の進みは変わらない
+});
+
+test('復習の曜日: 周が変わった直後は、前の周の全部が範囲になる', () => {
+  let m = P.recordProgress(base({ reviewHist: SAT }), '2026-11-06', 1, 300).m;
+  assert.equal(P.reviewQuota(m, '2026-11-07').pool, 300);
+  m = P.recordReview(m, '2026-11-07', 10).m;
+  m = P.recordProgress(m, '2026-11-13', 2, 40).m;
+  assert.deepEqual([P.reviewQuota(m, '2026-11-14').r, P.reviewQuota(m, '2026-11-14').from, P.reviewQuota(m, '2026-11-14').pool], [2, 1, 40]);
+});
+
+test('復習の曜日: 達成の判定（全部・一部・なし・範囲なし）と、連続達成', () => {
+  const m = P.recordProgress(base({ reviewHist: SAT }), '2026-11-06', 1, 30).m;
+  const v = P.reviewQuota(m, '2026-11-07');
+  assert.equal(P.dayStatus(m, '2026-11-07'), 'zero');
+  assert.equal(P.dayStatus(P.recordReview(m, '2026-11-07', v.to - 1).m, '2026-11-07'), 'part');
+  const full = P.recordReview(m, '2026-11-07', v.to).m;
+  assert.equal(P.dayStatus(full, '2026-11-07'), 'full');
+  assert.equal(P.dayStatus(P.undoReview(full, '2026-11-07').m, '2026-11-07'), 'zero');
+  assert.equal(P.dayStatus(base({ reviewHist: SAT }), '2026-11-07'), 'none'); // 進めた範囲がない
+  const all = simRev(base({ reviewHist: SAT }), '2026-11-09');
+  assert.equal(P.streak([all], '2026-11-09'), 9); // 土曜の復習も連続に入る
+});
+
+test('復習の曜日: 設定した日より前のノルマ・達成・走行距離は変わらない', () => {
+  const m = simulate(base({ dayWeights: [2.5, 1, 1, 1, 1, 1, 2.5] }), '2026-11-10');
+  const after = { ...m, reviewHist: P.setReviewDays(null, '2026-11-11', [6]) };
+  for (let d = '2026-11-01'; d <= '2026-11-10'; d = P.addDays(d, 1)) {
+    assert.equal(P.quota(after, d).units, P.quota(m, d).units);
+    assert.equal(P.dayStatus(after, d), P.dayStatus(m, d));
+  }
+  assert.equal(P.journey([after], '2026-11-11').km, P.journey([m], '2026-11-11').km);
+  assert.ok(P.quota(after, '2026-11-11').units >= P.quota(m, '2026-11-11').units);
+  // やめても、復習していたあいだの土曜は復習の日のまま
+  const off = { reviewHist: P.setReviewDays(after.reviewHist, '2026-11-20', []) };
+  assert.deepEqual(P.reviewDaysAt(off, '2026-11-14'), [6]);
+  assert.deepEqual(P.reviewDaysAt(off, '2026-11-21'), []);
+});
+
+test('復習の曜日: 入力の境目と、区切り待ち・目標日のあと', () => {
+  const m = P.recordProgress(base({ reviewHist: SAT }), '2026-11-06', 1, 30).m;
+  assert.ok(P.recordReview(m, '2026-11-07', 0).error);
+  assert.ok(P.recordReview(m, '2026-11-07', 31).error);
+  assert.ok(P.recordReview(m, '2026-11-08', 5).error); // 日曜は復習の日でない
+  const late = base({ target: '2026-11-13', reviewHist: SAT });
+  assert.equal(P.isReviewDay(late, '2026-11-14'), false); // 目標日のあとは残り全部
+  assert.ok(P.quota(late, '2026-11-14').units > 0);
+  // 開始日が土曜なら、最初に進める日曜の量を見せる
+  const st = base({ start: '2026-11-14', reviewHist: SAT });
+  assert.ok(P.quota(st, '2026-11-10').units > 0);
+});
+
 test('入力チェック', () => {
   const ok = { name: 'a', total: 10, start: '2026-11-01', target: '2026-12-01', reps: 3, speed: 0.5 };
   assert.equal(P.validateMaterial(ok), '');
