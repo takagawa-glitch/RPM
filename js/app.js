@@ -1,9 +1,9 @@
 // RPM の画面。計算は plan.js、保存は store.js。
 // 目標（例: 社労士試験・試験日）の中に教材をまとめる。教材の目標日は、試験日と同じにするか、教材ごとに決める。
 // 教材は周回型: p.1 から最後まで回り、2周目、3周目……と後の周ほど速く回る（plan.js）。
-import * as P from './plan.js?v=20261202b';
-import { createStore, cloudAvailable, authMessage } from './store.js?v=20261202b';
-import { vehicleSvg, tachoSvg, rpmOf, daysToRed, daysToMax, RPM_MAX } from './garage.js?v=20261202b';
+import * as P from './plan.js?v=20261202c';
+import { createStore, cloudAvailable, authMessage } from './store.js?v=20261202c';
+import { vehicleSvg, tachoSvg, rpmOf, daysToRed, daysToMax, RPM_MAX } from './garage.js?v=20261202c';
 
 const WD = ['日', '月', '火', '水', '木', '金', '土'];
 const md = s => { const d = P.toDate(s); return `${d.getMonth() + 1}/${d.getDate()}`; };
@@ -20,7 +20,7 @@ const SEN = ['労基・安衛', '労災', '雇用', '労一', '社一', '健保'
 const KINDS = { taku: { label: '択一式（模試・本試験）', max: 70, subj: TAKU, per: 10, cut: 4 }, sen: { label: '選択式（模試・本試験）', max: 40, subj: SEN, per: 5, cut: 3 }, ans: { label: '答練・小テスト', max: '', subj: null } };
 const WEIGHT_OPTS = [0, 0.5, 1, 1.5, 2, 2.5, 3];
 const newId = p => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
-// 版: index.html で読み込むときの ?v= の値（例: 20261202b → 2026.11.04d）。更新のたびに変える（CLAUDE.md の「更新するとき」）
+// 版: index.html で読み込むときの ?v= の値（例: 20261202c → 2026.11.04d）。更新のたびに変える（CLAUDE.md の「更新するとき」）
 const VER_RAW = new URL(import.meta.url).searchParams.get('v') || '';
 const verText = v => (/^\d{8}/.test(v) ? `${v.slice(0, 4)}.${v.slice(4, 6)}.${v.slice(6, 8)}${v.slice(8)}` : (v || '開発中'));
 const VERSION = verText(VER_RAW);
@@ -431,17 +431,22 @@ function timerBar() {
   const run = running();
   if (!run) return '';
   const o = run.obj, t = o.timer;
-  const what = run.kind === 'mat' ? `<b>${esc(o.name)}</b>${t.sec ? `［${esc(t.sec)}］` : ''}` : `<b>教材なし</b>${t.memo ? `（${esc(t.memo)}）` : ''}${store.goals.length > 1 ? ` <span class="sub">${esc(o.name)}</span>` : ''}`;
+  const what = run.kind === 'mat' ? `<b>${esc(o.name)}</b>${t.sec ? `［${esc(t.sec)}］` : ''}` : `<b>${esc(o.name)}</b>（教材なし${t.memo ? `・${esc(t.memo)}` : ''}）`;
   return `<div class="timerbar"><span class="tb-dot" aria-hidden="true"></span><span>計測中: ${what}</span>
     <b class="num tb-clock" id="timer-clock" data-start="${t.startedAt}">${hms(Date.now() - t.startedAt)}</b>
     <button class="btn primary sm" data-act="timerstop" data-kind="${run.kind}" data-id="${o.id}">止めて記録</button></div>`;
 }
+const FREE_GOAL_KEY = 'rpm-free-goal';
+const rememberFreeGoal = id => { try { localStorage.setItem(FREE_GOAL_KEY, id); } catch (e) { /* 保存できなくても計測は続ける */ } };
 /** 教材を決めずに計る・時間を入れる（目標に入れる） */
 function freeTimer(d) {
   const goals = goalsSorted();
   if (!goals.length) return '<span class="sub">目標を作ると、教材を決めずに計れます。</span>';
   const run = running();
-  const gsel = id => (goals.length > 1 ? `<select id="${id}" aria-label="どの目標の時間にするか">${goals.map(g => `<option value="${g.id}">${esc(g.name)}</option>`).join('')}</select>` : `<input type="hidden" id="${id}" value="${goals[0].id}">`);
+  // 目標はいつも選ぶ（前回選んだ目標を最初に選んでおく）
+  let last = null; try { last = localStorage.getItem(FREE_GOAL_KEY); } catch (e) { /* 読めなくても先頭の目標にする */ }
+  const pick = goals.some(g => g.id === last) ? last : goals[0].id;
+  const gsel = id => `<label class="fr-goal"><span class="lbl">目標</span><select id="${id}" aria-label="どの目標の時間にするか">${goals.map(g => `<option value="${g.id}"${g.id === pick ? ' selected' : ''}>${esc(g.name)}</option>`).join('')}</select></label>`;
   return `<div class="free">
     ${run && run.kind === 'goal' ? `<button class="btn primary sm" data-act="timerstop" data-kind="goal" data-id="${run.obj.id}">■ 止めて記録</button>`
       : `<form class="rec" id="freestart">${gsel('fr-goal')}<input id="fr-memo" maxlength="20" placeholder="内容（任意）例: 答練" aria-label="内容"><button class="btn sm" type="submit">⏱ 教材を決めずに計る</button></form>`}
@@ -508,7 +513,7 @@ function bars(list) {
 function freeList() {
   const es = store.goals.flatMap(g => (g.times || []).map(e => ({ ...e, g }))).sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, 30);
   if (!es.length) return '';
-  return `<details class="evall"><summary>教材なしの時間の記録（新しい${es.length}件）</summary><div class="table-scroll"><table class="log"><thead><tr><th>日付</th><th>内容</th><th>時間</th><th></th></tr></thead><tbody>${es.map(e => `<tr><td>${mdw(e.date)}</td><td>${esc(e.memo || '')}${store.goals.length > 1 ? ` <span class="sub">${esc(e.g.name)}</span>` : ''}</td><td class="num">${P.fmtMin(e.min)}</td><td><button class="btn ghost sm" data-act="delfree" data-id="${e.g.id}" data-tid="${e.id}">削除</button></td></tr>`).join('')}</tbody></table></div></details>`;
+  return `<details class="evall"><summary>教材なしの時間の記録（新しい${es.length}件）</summary><div class="table-scroll"><table class="log"><thead><tr><th>日付</th><th>目標</th><th>内容</th><th>時間</th><th></th></tr></thead><tbody>${es.map(e => `<tr><td>${mdw(e.date)}</td><td>${esc(e.g.name)}</td><td>${esc(e.memo || '')}</td><td class="num">${P.fmtMin(e.min)}</td><td><button class="btn ghost sm" data-act="delfree" data-id="${e.g.id}" data-tid="${e.id}">削除</button></td></tr>`).join('')}</tbody></table></div></details>`;
 }
 function timeView() {
   const d = P.todayStr();
@@ -1188,17 +1193,19 @@ function stopRunning() { const run = running(); if (run) stopAndSave(run.obj, fa
 function freeStart() {
   const g = goalById(document.getElementById('fr-goal').value);
   if (!g) return toast('目標を選んでください');
+  rememberFreeGoal(g.id);
   stopRunning();
   const memo = document.getElementById('fr-memo').value.trim();
-  save('goals', P.startTimer(goalById(g.id), Date.now(), null, memo).m, `教材を決めずに計り始めました${memo ? `（${memo}）` : ''}`);
+  save('goals', P.startTimer(goalById(g.id), Date.now(), null, memo).m, `「${g.name}」の時間を計り始めました（教材なし${memo ? `・${memo}` : ''}）`);
 }
 function freeAdd() {
   const g = goalById(document.getElementById('fa-goal').value);
   if (!g) return toast('目標を選んでください');
+  rememberFreeGoal(g.id);
   const res = P.addTime(g, { id: uid(), date: document.getElementById('fa-date').value, min: Number(document.getElementById('fa-min').value), memo: document.getElementById('fa-memo').value.trim(), src: 'manual' });
   if (res.error) return toast(res.error);
   const e = res.m.times[res.m.times.length - 1];
-  save('goals', res.m, `${mdw(e.date)}に教材なしの時間 ${P.fmtMin(e.min)}を記録しました`);
+  save('goals', res.m, `「${g.name}」に${mdw(e.date)}の時間 ${P.fmtMin(e.min)}を記録しました（教材なし）`);
 }
 function stopAndSave(m, say, col = 'materials') {
   const r = P.stopTimer(m, Date.now(), uid());
