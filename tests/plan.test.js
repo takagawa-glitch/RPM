@@ -345,6 +345,21 @@ test('勉強時間: 日・週（月曜はじまり）・月の集計と内訳', 
   assert.equal(P.fmtMin(9), '9分');
 });
 
+test('勉強時間: 教材を決めない時間（目標に入れる）も集計に入る', () => {
+  let g = { id: 'g1', name: '社労士試験' };
+  const start = new Date(2026, 11, 2, 19, 0).getTime();
+  g = P.startTimer(g, start, null, '答練').m;
+  const r = P.stopTimer(g, start + 90 * 60000, 'x');
+  assert.deepEqual([r.m.times[0].date, r.m.times[0].min, r.m.times[0].memo], ['2026-12-02', 90, '答練']);
+  g = P.addTime(r.m, { id: 'y', date: '2026-12-01', min: 30, memo: '' }).m;
+  const mats = [{ id: 'm', name: 'OUTPUT', goalId: 'g1', times: [{ date: '2026-12-02', min: 20, sec: '労災' }] }];
+  const es = P.timeEntries(mats, [g]);
+  assert.equal(P.sumMin(es), 140);
+  assert.equal(P.sumMin(es.filter(e => e.goalId === 'g1')), 140);
+  assert.deepEqual(P.breakdown(es, e => e.mname).map(x => [x.key, x.min]), [[P.NO_MAT, 120], ['OUTPUT', 20]]);
+  assert.equal(g.times[1].memo, null);
+});
+
 test('入力チェック', () => {
   const ok = { name: 'a', total: 10, start: '2026-11-01', target: '2026-12-01', reps: 3, speed: 0.5 };
   assert.equal(P.validateMaterial(ok), '');

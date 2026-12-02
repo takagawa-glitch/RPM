@@ -38,6 +38,7 @@ claude.ai のログインは使わない（ユーザーの指示）。
 教材1件 = 1オブジェクト（`goalId` と `followGoal` を持つ。followGoal が true なら、計算の前に target を目標の examDate に置き換える＝app.js の `resolve`）:
 `{ id, goalId, followGoal, name, unit('p'|'q'|'k'＝回), total, start, target(YYYY-MM-DD), reps, speed, sections|null, createdAt, updatedAt, log, reviews, times, timer }`
 - `times` = `[{ id, date, min, sec（区切りの名前）|null, src('timer'|'manual') }]`（勉強時間）。`timer` = `{ startedAt（ミリ秒）, sec }|null`（計っている途中。Firestore に保存するので端末をまたいで止められる。同時に1つ）。止めたら計り始めた日の記録にする（`stopTimer`）。集計は plan.js の `series`（日・週〔月曜はじまり〕・月）・`breakdown`・`subjectKey`（労基1→労基、雇保→雇用）。時間はノルマの達成・ガレージに関係させない。
+- 教材を決めない時間（ユーザーの指示 2026-12-02）: 目標の `times`・`timer` に同じ形（`memo` 付き）で持つ。`timeEntries(mats, goals)` で「教材なし」（`NO_MAT`）として集計に入る。タイマーは教材・目標のどちらか1つだけ（app.js の `running`・`stopRunning`）。
 - `reviews` = `{ 'YYYY-MM-DD': { r 周, from, to } }`（復習の記録。番号は周の中の通し。周回の進みには入れない）。
 - `sections` = `[{ name, from, to, start }]`（科目ごとの区切り。from の順・開始日も同じ順か後）。
 - `log` = `{ 'YYYY-MM-DD': [周目, ページ] }`。その日の終わりにどこまで進んだか。

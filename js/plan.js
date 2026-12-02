@@ -342,17 +342,18 @@ export function journey(mats, d) {
 }
 
 /* ---------- 勉強時間 ----------
-   教材ごとに times = [{ id, date, min, sec（科目の区切りの名前。なければ null）, src: 'timer'|'manual' }]。
+   教材ごとに times = [{ id, date, min, sec（科目の区切りの名前。なければ null）, memo, src: 'timer'|'manual' }]。
+   教材を決めない時間は、目標の times・timer に同じ形で持つ（集計では「教材なし」）。
    計っている途中は timer = { startedAt（ミリ秒）, sec }。止めたら、計り始めた日の記録にする。 */
 export const MAX_MIN = 24 * 60;
 /** 記録を足す。戻り値 { m } か { error } */
-export function addTime(m0, { id, date, min, sec = null, src = 'manual' }) {
+export function addTime(m0, { id, date, min, sec = null, memo = null, src = 'manual' }) {
   if (!date) return { error: '日付を入れてください' };
   if (!Number.isInteger(min) || min < 1 || min > MAX_MIN) return { error: `時間は 1〜${MAX_MIN} 分で入れてください` };
-  return { m: { ...m0, times: [...(m0.times || []), { id, date, min, sec, src }] } };
+  return { m: { ...m0, times: [...(m0.times || []), { id, date, min, sec, memo: memo || null, src }] } };
 }
 export const removeTime = (m0, id) => ({ m: { ...m0, times: (m0.times || []).filter(e => e.id !== id) } });
-export const startTimer = (m0, now, sec = null) => ({ m: { ...m0, timer: { startedAt: now, sec } } });
+export const startTimer = (m0, now, sec = null, memo = null) => ({ m: { ...m0, timer: { startedAt: now, sec, memo: memo || null } } });
 /** タイマーを止める。1分未満は記録しない。戻り値 { m, min } */
 export function stopTimer(m0, now, id) {
   const t = m0.timer;
@@ -360,10 +361,15 @@ export function stopTimer(m0, now, id) {
   if (!t) return { m, min: 0 };
   const min = Math.min(MAX_MIN, Math.round((now - t.startedAt) / 60000));
   if (min < 1) return { m, min: 0 };
-  return { m: { ...m, times: [...(m.times || []), { id, date: fmt(new Date(t.startedAt)), min, sec: t.sec || null, src: 'timer' }] }, min };
+  return { m: { ...m, times: [...(m.times || []), { id, date: fmt(new Date(t.startedAt)), min, sec: t.sec || null, memo: t.memo || null, src: 'timer' }] }, min };
 }
 /** 全教材の記録を1つの並びに（教材の名前・目標つき） */
-export const timeEntries = mats => mats.flatMap(m => (m.times || []).map(e => ({ ...e, mid: m.id, mname: m.name, goalId: m.goalId || null })));
+/** 全教材（と、目標に入れた「教材なし」の時間）の記録を1つの並びに */
+export const NO_MAT = '教材なし';
+export const timeEntries = (mats, goals = []) => [
+  ...mats.flatMap(m => (m.times || []).map(e => ({ ...e, mid: m.id, mname: m.name, goalId: m.goalId || null }))),
+  ...goals.flatMap(g => (g.times || []).map(e => ({ ...e, mid: null, mname: NO_MAT, goalId: g.id })))
+];
 export const sumMin = (entries, from = '0000-00-00', to = '9999-99-99') => entries.reduce((a, e) => (e.date >= from && e.date <= to ? a + e.min : a), 0);
 /** 月曜はじまりの週の初日 */
 export const weekStart = d => addDays(d, -((toDate(d).getDay() + 6) % 7));
