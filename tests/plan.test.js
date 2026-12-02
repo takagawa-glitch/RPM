@@ -305,6 +305,46 @@ test('復習の曜日: 入力の境目と、区切り待ち・目標日のあと
   assert.ok(P.quota(st, '2026-11-10').units > 0);
 });
 
+test('勉強時間: 手入力・タイマー・取り消し', () => {
+  let m = base();
+  assert.ok(P.addTime(m, { id: 'a', date: '2026-11-02', min: 0 }).error);
+  assert.ok(P.addTime(m, { id: 'a', date: '2026-11-02', min: 1441 }).error);
+  assert.ok(P.addTime(m, { id: 'a', date: '', min: 30 }).error);
+  m = P.addTime(m, { id: 'a', date: '2026-11-02', min: 30, sec: '労災' }).m;
+  // タイマーは計り始めた日の記録になる（日付をまたいでも）
+  const start = new Date(2026, 10, 2, 23, 30).getTime();
+  m = P.startTimer(m, start, '労災').m;
+  const r = P.stopTimer(m, start + 75 * 60000, 'b');
+  assert.equal(r.min, 75);
+  assert.equal(r.m.timer, null);
+  assert.deepEqual(r.m.times.map(e => [e.date, e.min, e.src]), [['2026-11-02', 30, 'manual'], ['2026-11-02', 75, 'timer']]);
+  // 1分未満は記録しない
+  const short = P.stopTimer(P.startTimer(m, start).m, start + 20000, 'c');
+  assert.equal(short.min, 0);
+  assert.equal(short.m.times.length, 1);
+  assert.equal(P.removeTime(r.m, 'a').m.times.length, 1);
+});
+
+test('勉強時間: 日・週（月曜はじまり）・月の集計と内訳', () => {
+  const mk = (name, times) => ({ id: name, name, times });
+  const mats = [
+    mk('INPUT', [{ date: '2026-11-30', min: 60, sec: '労災' }, { date: '2026-12-01', min: 30, sec: '雇用' }]),
+    mk('OUTPUT', [{ date: '2026-11-29', min: 45, sec: '労基2' }, { date: '2026-12-01', min: 20, sec: '雇保' }, { date: '2026-10-15', min: 10, sec: null }])
+  ];
+  const es = P.timeEntries(mats);
+  assert.equal(P.sumMin(es), 165);
+  assert.equal(P.weekStart('2026-12-02'), '2026-11-30');   // 水曜 → 月曜
+  assert.equal(P.weekStart('2026-11-29'), '2026-11-23');   // 日曜は前の週
+  assert.deepEqual(P.series(es, 'day', 3, '2026-12-01').map(x => x.min), [45, 60, 50]);
+  assert.deepEqual(P.series(es, 'week', 2, '2026-12-02').map(x => x.min), [45, 110]);
+  assert.deepEqual(P.series(es, 'month', 3, '2026-12-02').map(x => [x.from, x.min]), [['2026-10-01', 10], ['2026-11-01', 105], ['2026-12-01', 50]]);
+  assert.deepEqual(P.breakdown(es, e => e.mname).map(x => [x.key, x.min]), [['INPUT', 90], ['OUTPUT', 75]]);
+  assert.deepEqual(P.breakdown(es, e => P.subjectKey(e.sec)).map(x => [x.key, x.min]), [['労災', 60], ['雇用', 50], ['労基', 45], ['その他', 10]]);
+  assert.equal(P.fmtMin(125), '2時間5分');
+  assert.equal(P.fmtMin(120), '2時間');
+  assert.equal(P.fmtMin(9), '9分');
+});
+
 test('入力チェック', () => {
   const ok = { name: 'a', total: 10, start: '2026-11-01', target: '2026-12-01', reps: 3, speed: 0.5 };
   assert.equal(P.validateMaterial(ok), '');

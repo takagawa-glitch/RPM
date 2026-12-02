@@ -346,6 +346,27 @@ input[readonly] { color: var(--muted); }
 @keyframes g-drive { from { transform: translateX(-40%); opacity: 0; } to { transform: none; opacity: 1; } }
 @keyframes g-rev { from { transform: rotate(-120deg); } to { transform: none; } }
 
+/* 勉強時間 */
+.timerbar { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; padding: 8px 14px; border-radius: var(--r); border: 2px solid var(--hot); background: color-mix(in oklch, var(--hot) 10%, var(--surface)); position: sticky; top: env(safe-area-inset-top, 0px); z-index: 5; }
+.tb-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--bad); }
+.tb-clock { font-size: 20px; margin-left: auto; }
+.ttools { grid-column: 1 / -1; display: flex; align-items: center; gap: 6px 12px; flex-wrap: wrap; border-top: 1px dashed var(--line); padding-top: 10px; }
+.tadd summary { cursor: pointer; color: var(--rev); font-size: 13px; }
+.tadd[open] { flex-basis: 100%; }
+.tstrip { display: flex; align-items: center; gap: 6px 18px; flex-wrap: wrap; padding: 10px 18px; border-radius: var(--r); background: var(--surface); border: 1px solid var(--line); font-size: 14px; }
+.tstrip b { font-size: 16px; }
+.tstrip .btn { margin-left: auto; }
+.tchart { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 3px; height: 160px; align-items: end; }
+.tc-col { display: flex; flex-direction: column; justify-content: flex-end; height: 100%; gap: 2px; min-width: 0; }
+.tc-col i { display: block; background: var(--rev); border-radius: 3px 3px 0 0; min-height: 1px; }
+.tc-v { font-size: 9px; text-align: center; color: var(--muted); white-space: nowrap; overflow: hidden; }
+.tc-d { font-size: 10px; text-align: center; color: var(--muted); border-top: 1px solid var(--line); white-space: nowrap; overflow: hidden; }
+.seg.tunit label { padding: 4px 14px; flex: none; }
+.tgoal { display: flex; flex-direction: column; gap: 4px; }
+.tgoal + .tgoal { margin-top: 10px; }
+@media (prefers-reduced-motion: no-preference) { .tb-dot { animation: tb-blink 1.2s infinite; } }
+@keyframes tb-blink { 50% { opacity: .25; } }
+
 /* 版の表示 */
 .foot { text-align: center; color: var(--muted); font-size: 12px; font-family: var(--font-display); padding-top: 8px; }
 .note.newver { border-style: solid; border-color: var(--rev); color: var(--ink); }

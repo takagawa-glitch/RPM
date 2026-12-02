@@ -341,6 +341,62 @@ export function journey(mats, d) {
     nextGain: GAIN_BASE + Math.min(streakN, GAIN_BONUS_MAX) };
 }
 
+/* ---------- 勉強時間 ----------
+   教材ごとに times = [{ id, date, min, sec（科目の区切りの名前。なければ null）, src: 'timer'|'manual' }]。
+   計っている途中は timer = { startedAt（ミリ秒）, sec }。止めたら、計り始めた日の記録にする。 */
+export const MAX_MIN = 24 * 60;
+/** 記録を足す。戻り値 { m } か { error } */
+export function addTime(m0, { id, date, min, sec = null, src = 'manual' }) {
+  if (!date) return { error: '日付を入れてください' };
+  if (!Number.isInteger(min) || min < 1 || min > MAX_MIN) return { error: `時間は 1〜${MAX_MIN} 分で入れてください` };
+  return { m: { ...m0, times: [...(m0.times || []), { id, date, min, sec, src }] } };
+}
+export const removeTime = (m0, id) => ({ m: { ...m0, times: (m0.times || []).filter(e => e.id !== id) } });
+export const startTimer = (m0, now, sec = null) => ({ m: { ...m0, timer: { startedAt: now, sec } } });
+/** タイマーを止める。1分未満は記録しない。戻り値 { m, min } */
+export function stopTimer(m0, now, id) {
+  const t = m0.timer;
+  const m = { ...m0, timer: null };
+  if (!t) return { m, min: 0 };
+  const min = Math.min(MAX_MIN, Math.round((now - t.startedAt) / 60000));
+  if (min < 1) return { m, min: 0 };
+  return { m: { ...m, times: [...(m.times || []), { id, date: fmt(new Date(t.startedAt)), min, sec: t.sec || null, src: 'timer' }] }, min };
+}
+/** 全教材の記録を1つの並びに（教材の名前・目標つき） */
+export const timeEntries = mats => mats.flatMap(m => (m.times || []).map(e => ({ ...e, mid: m.id, mname: m.name, goalId: m.goalId || null })));
+export const sumMin = (entries, from = '0000-00-00', to = '9999-99-99') => entries.reduce((a, e) => (e.date >= from && e.date <= to ? a + e.min : a), 0);
+/** 月曜はじまりの週の初日 */
+export const weekStart = d => addDays(d, -((toDate(d).getDay() + 6) % 7));
+export const monthStart = d => d.slice(0, 8) + '01';
+/** 日・週・月ごとの合計（古い順）。unit = 'day'|'week'|'month'、n 個分、d を含む */
+export function series(entries, unit, n, d) {
+  const out = [];
+  if (unit === 'day') for (let i = n - 1; i >= 0; i--) { const x = addDays(d, -i); out.push({ from: x, to: x, min: sumMin(entries, x, x) }); }
+  else if (unit === 'week') for (let i = n - 1; i >= 0; i--) { const a = addDays(weekStart(d), -7 * i); out.push({ from: a, to: addDays(a, 6), min: sumMin(entries, a, addDays(a, 6)) }); }
+  else {
+    const t = toDate(monthStart(d));
+    for (let i = n - 1; i >= 0; i--) {
+      const a = fmt(new Date(t.getFullYear(), t.getMonth() - i, 1)), b = fmt(new Date(t.getFullYear(), t.getMonth() - i + 1, 0));
+      out.push({ from: a, to: b, min: sumMin(entries, a, b) });
+    }
+  }
+  return out;
+}
+/** 科目の名前をそろえる（例: 労基1・労基2 → 労基、雇保 → 雇用） */
+const SUBJ_ALIAS = { 雇保: '雇用', 労働基準法: '労基', 安全衛生法: '安衛' };
+export const subjectKey = sec => { if (!sec) return null; const k = String(sec).replace(/[0-9０-９]+$/, ''); return SUBJ_ALIAS[k] || k; };
+/** 内訳（多い順）。key(e) が null の記録は「その他」 */
+export function breakdown(entries, key) {
+  const map = new Map();
+  for (const e of entries) { const k = key(e) || 'その他'; map.set(k, (map.get(k) || 0) + e.min); }
+  return [...map.entries()].map(([k, min]) => ({ key: k, min })).sort((a, b) => b.min - a.min);
+}
+/** 分を「1時間5分」の形に */
+export function fmtMin(min) {
+  const h = Math.floor(min / 60), mm = min % 60;
+  return h ? (mm ? `${h}時間${mm}分` : `${h}時間`) : `${mm}分`;
+}
+
 /* ---------- 入力チェック ---------- */
 export function validateMaterial(v) {
   if (!v.name) return '教材の名前を入れてください。';

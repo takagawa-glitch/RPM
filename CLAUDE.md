@@ -30,13 +30,14 @@ claude.ai のログインは使わない（ユーザーの指示）。
 ライブラリ: なし。Firebase SDK 10.12.2 は gstatic から、同期を使うときだけ読み込む。フォントは Google Fonts。
 
 ## データ
-目標1件 = `{ id, name, examDate(YYYY-MM-DD), dayWeights[日..土]|null, reviewHist[], scoreTarget|null, phases[], events[], scores[], createdAt, updatedAt }`。
+目標1件 = `{ id, name, examDate(YYYY-MM-DD), dayWeights[日..土]|null, reviewHist[], scoreTarget|null, hoursTarget|null, phases[], events[], scores[], createdAt, updatedAt }`。
 - `phases` = `{ name, from, to }`（全体スケジュールの時期の帯。app.js の `timeline`）。全体スケジュールの予定の行は、名前の最初の言葉（例: 山川答練）が3件以上なら1行、それ以外は「講座・模試など」（`eventRows`）。
 - `events` = `{ id, date, title, done }`。`scores` = `{ id, date, title, kind('taku'|'sen'|'ans'), score, max, subjects{科目名: 点} }`。科目と足切りの目安は app.js の `KINDS`（択一 各10点・4点未満、選択 各5点・3点未満）。
 - `reviewHist` = `[{ from, days[0=日..6=土] }]`（復習の曜日の履歴）。設定した日より前の計算を変えないため、履歴で持つ（`reviewDaysAt`・`setReviewDays`）。
 - `dayWeights`・`reviewHist` は目標の教材の計算に渡す（app.js の `resolve`）。
 教材1件 = 1オブジェクト（`goalId` と `followGoal` を持つ。followGoal が true なら、計算の前に target を目標の examDate に置き換える＝app.js の `resolve`）:
-`{ id, goalId, followGoal, name, unit('p'|'q'|'k'＝回), total, start, target(YYYY-MM-DD), reps, speed, sections|null, createdAt, updatedAt, log, reviews }`
+`{ id, goalId, followGoal, name, unit('p'|'q'|'k'＝回), total, start, target(YYYY-MM-DD), reps, speed, sections|null, createdAt, updatedAt, log, reviews, times, timer }`
+- `times` = `[{ id, date, min, sec（区切りの名前）|null, src('timer'|'manual') }]`（勉強時間）。`timer` = `{ startedAt（ミリ秒）, sec }|null`（計っている途中。Firestore に保存するので端末をまたいで止められる。同時に1つ）。止めたら計り始めた日の記録にする（`stopTimer`）。集計は plan.js の `series`（日・週〔月曜はじまり〕・月）・`breakdown`・`subjectKey`（労基1→労基、雇保→雇用）。時間はノルマの達成・ガレージに関係させない。
 - `reviews` = `{ 'YYYY-MM-DD': { r 周, from, to } }`（復習の記録。番号は周の中の通し。周回の進みには入れない）。
 - `sections` = `[{ name, from, to, start }]`（科目ごとの区切り。from の順・開始日も同じ順か後）。
 - `log` = `{ 'YYYY-MM-DD': [周目, ページ] }`。その日の終わりにどこまで進んだか。

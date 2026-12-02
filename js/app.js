@@ -1,9 +1,9 @@
 // RPM の画面。計算は plan.js、保存は store.js。
 // 目標（例: 社労士試験・試験日）の中に教材をまとめる。教材の目標日は、試験日と同じにするか、教材ごとに決める。
 // 教材は周回型: p.1 から最後まで回り、2周目、3周目……と後の周ほど速く回る（plan.js）。
-import * as P from './plan.js?v=20261201a';
-import { createStore, cloudAvailable, authMessage } from './store.js?v=20261201a';
-import { vehicleSvg, tachoSvg, rpmOf, daysToRed, daysToMax, RPM_MAX } from './garage.js?v=20261201a';
+import * as P from './plan.js?v=20261202a';
+import { createStore, cloudAvailable, authMessage } from './store.js?v=20261202a';
+import { vehicleSvg, tachoSvg, rpmOf, daysToRed, daysToMax, RPM_MAX } from './garage.js?v=20261202a';
 
 const WD = ['日', '月', '火', '水', '木', '金', '土'];
 const md = s => { const d = P.toDate(s); return `${d.getMonth() + 1}/${d.getDate()}`; };
@@ -20,12 +20,12 @@ const SEN = ['労基・安衛', '労災', '雇用', '労一', '社一', '健保'
 const KINDS = { taku: { label: '択一式（模試・本試験）', max: 70, subj: TAKU, per: 10, cut: 4 }, sen: { label: '選択式（模試・本試験）', max: 40, subj: SEN, per: 5, cut: 3 }, ans: { label: '答練・小テスト', max: '', subj: null } };
 const WEIGHT_OPTS = [0, 0.5, 1, 1.5, 2, 2.5, 3];
 const newId = p => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
-// 版: index.html で読み込むときの ?v= の値（例: 20261201a → 2026.11.04d）。更新のたびに変える（CLAUDE.md の「更新するとき」）
+// 版: index.html で読み込むときの ?v= の値（例: 20261202a → 2026.11.04d）。更新のたびに変える（CLAUDE.md の「更新するとき」）
 const VER_RAW = new URL(import.meta.url).searchParams.get('v') || '';
 const verText = v => (/^\d{8}/.test(v) ? `${v.slice(0, 4)}.${v.slice(4, 6)}.${v.slice(6, 8)}${v.slice(8)}` : (v || '開発中'));
 const VERSION = verText(VER_RAW);
 
-const ui = { levelMsg: null, garageAnimated: false, newVer: '', view: 'home', id: null, confirmDel: false, formErr: '', acctMsg: '', acctErr: '', busy: false, presetGoal: null, scorePrefill: null, pendingImport: null };
+const ui = { timeUnit: 'day', levelMsg: null, garageAnimated: false, newVer: '', view: 'home', id: null, confirmDel: false, formErr: '', acctMsg: '', acctErr: '', busy: false, presetGoal: null, scorePrefill: null, pendingImport: null };
 // 記録が届いたら描き直す（入力中の登録画面は消さない）
 const store = createStore(() => { if (ui.view !== 'form' && ui.view !== 'goalform') render(); });
 
@@ -409,6 +409,108 @@ function streakHtml(mats, d) {
   if (miss > 0) return `<span class="streak miss-s" title="ノルマに届かなかった日が${miss}日続いています">連続達成 <b class="num">-${miss}</b> 日</span>`;
   return '<span class="streak">連続達成 <b class="num">0</b> 日</span>';
 }
+/* ---------- 勉強時間 ---------- */
+const runningMat = () => store.mats.find(m => m.timer && m.timer.startedAt);
+const hms = ms => { const t = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(t / 3600)}:${String(Math.floor(t / 60) % 60).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`; };
+/** 教材のいま進めている科目（区切りの名前） */
+function curSection(m, d) {
+  if (!P.sectionsOf(m)) return null;
+  const t = today(m, d);
+  const p = t.v && t.v.units ? t.v.from + t.v.done : P.where(m, Math.max(1, Math.min(P.TU(m), Math.max(P.posThrough(m, d), t.q.g0) + 1))).p;
+  const sec = P.sectionAt(m, Math.min(Math.max(1, p), m.total));
+  return sec ? sec.name : null;
+}
+function timerBar() {
+  const m = runningMat();
+  if (!m) return '';
+  return `<div class="timerbar"><span class="tb-dot" aria-hidden="true"></span><span>計測中: <b>${esc(m.name)}</b>${m.timer.sec ? `［${esc(m.timer.sec)}］` : ''}</span>
+    <b class="num tb-clock" id="timer-clock" data-start="${m.timer.startedAt}">${hms(Date.now() - m.timer.startedAt)}</b>
+    <button class="btn primary sm" data-act="timerstop" data-id="${m.id}">止めて記録</button></div>`;
+}
+/** 教材のカードの時間の欄 */
+function timeTools(m, d) {
+  const run = runningMat();
+  const mine = run && run.id === m.id;
+  const todayMin = P.sumMin(P.timeEntries([m]), d, d);
+  return `<div class="ttools">
+    ${mine ? `<button class="btn primary sm" data-act="timerstop" data-id="${m.id}">■ 止めて記録</button>` : `<button class="btn sm" data-act="timerstart" data-id="${m.id}">⏱ 計る</button>`}
+    <span class="sub">今日 ${P.fmtMin(todayMin)}</span>
+    <details class="tadd"><summary>時間を入れる</summary>${timeForm(m, d)}</details>
+  </div>`;
+}
+function timeForm(m, d) {
+  const ss = P.sectionsOf(m);
+  const cur = curSection(m, d);
+  return `<form class="rec" data-time="${m.id}">
+    <input type="date" id="td-${m.id}" value="${d}" max="${P.todayStr()}" aria-label="日付">
+    ${ss ? `<select id="ts-${m.id}" aria-label="科目">${ss.map(sec => `<option${sec.name === cur ? ' selected' : ''}>${esc(sec.name)}</option>`).join('')}</select>` : ''}
+    <input type="number" id="tm-${m.id}" min="1" max="${P.MAX_MIN}" inputmode="numeric" placeholder="45" aria-label="分">
+    <span class="lbl">分</span>
+    <button class="btn" type="submit">記録</button>
+  </form>`;
+}
+/** 教材の画面: 時間の記録の一覧 */
+function timePanel(m, d) {
+  const es = (m.times || []).slice().sort((a, b) => (a.date < b.date ? 1 : -1));
+  const rows = es.slice(0, 60).map(e => `<tr><td>${mdw(e.date)}</td><td>${e.sec ? esc(e.sec) : ''}</td><td class="num">${P.fmtMin(e.min)}</td><td>${e.src === 'timer' ? 'タイマー' : '手入力'}</td><td><button class="btn ghost sm" data-act="deltime" data-id="${m.id}" data-tid="${e.id}">削除</button></td></tr>`).join('');
+  return `<section class="panel">
+    <h2>勉強時間 <span class="label">この教材の合計 ${P.fmtMin(P.sumMin(es))}</span></h2>
+    ${timeTools(m, d)}
+    ${rows ? `<div class="table-scroll"><table class="log"><thead><tr><th>日付</th><th>科目</th><th>時間</th><th>記録のしかた</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>${es.length > 60 ? '<div class="sub">新しい60件だけを表示しています。</div>' : ''}` : '<div class="sub">まだ記録がありません。</div>'}
+  </section>`;
+}
+/** 最初の画面の時間のまとめ */
+function timeStrip(mats, d) {
+  const es = P.timeEntries(mats);
+  return `<div class="tstrip"><span class="label">勉強時間</span>
+    <span>今日 <b class="num">${P.fmtMin(P.sumMin(es, d, d))}</b></span>
+    <span>今週 <b class="num">${P.fmtMin(P.sumMin(es, P.weekStart(d), d))}</b></span>
+    <span>累計 <b class="num">${P.fmtMin(P.sumMin(es))}</b></span>
+    <button class="btn ghost sm" data-act="time">時間の集計を見る →</button></div>`;
+}
+/** 棒グラフ（日・週・月） */
+function timeChart(list, unit) {
+  const max = Math.max(60, ...list.map(x => x.min));
+  const lab = x => (unit === 'month' ? `${P.toDate(x.from).getMonth() + 1}月` : unit === 'week' ? md(x.from) : `${P.toDate(x.from).getDate()}`);
+  return `<div class="tchart" role="img" aria-label="勉強時間のグラフ">${list.map(x => `<div class="tc-col" title="${esc(`${unit === 'day' ? mdw(x.from) : `${md(x.from)}〜${md(x.to)}`}：${P.fmtMin(x.min)}`)}"><span class="tc-v num">${x.min ? (x.min >= 60 ? (x.min / 60).toFixed(1) : `${x.min}分`) : ''}</span><i style="height:${Math.round(x.min / max * 100)}%"></i><span class="tc-d">${lab(x)}</span></div>`).join('')}</div>
+  <div class="sub">棒の上の数字は時間（1時間未満は分）。</div>`;
+}
+function bars(list) {
+  const max = Math.max(1, ...list.map(x => x.min));
+  return `<div class="cmp">${list.map(x => `<div class="cmp-row"><span class="cmp-name">${esc(x.key)}</span><div class="cmp-bar"><i class="r" style="width:${x.min / max * 100}%"></i></div><span class="cmp-v num">${(x.min / 60).toFixed(1)}<small>時間</small></span></div>`).join('')}</div>`;
+}
+function timeView() {
+  const d = P.todayStr();
+  const mats = allMats();
+  const es = P.timeEntries(mats);
+  const unit = ui.timeUnit;
+  const n = unit === 'day' ? 30 : 12;
+  const goals = goalsSorted().filter(g => g.hoursTarget);
+  const goalBox = goals.map(g => {
+    const gm = P.sumMin(es.filter(e => e.goalId === g.id));
+    const weeks = Math.max(1, P.diffDays(d, g.examDate) / 7);
+    const left = Math.max(0, g.hoursTarget * 60 - gm);
+    return `<div class="tgoal"><div><b>${esc(g.name)}</b> <span class="sub">目標 ${g.hoursTarget}時間（試験 ${md(g.examDate)}）</span></div>
+      <div class="bar g-bar"><i style="width:${Math.min(100, gm / (g.hoursTarget * 60) * 100)}%"></i></div>
+      <div class="sub">いま <b class="num">${(gm / 60).toFixed(1)}</b>時間（${Math.round(gm / (g.hoursTarget * 60) * 100)}%）。${left ? `あと ${Math.ceil(left / 60)}時間 ＝ 1週あたり約 <b class="num">${(left / 60 / weeks).toFixed(1)}</b>時間` : '目標の時間に届きました'}</div></div>`;
+  }).join('');
+  return `${header()}
+  <div class="dhead"><button class="btn ghost" data-act="home">← 一覧へ</button></div>
+  <h1 class="ptitle">勉強時間</h1>
+  <div class="stats">
+    <div class="stat"><span class="label">今日</span><span class="v num">${P.fmtMin(P.sumMin(es, d, d))}</span><span class="s">${mdw(d)}</span></div>
+    <div class="stat"><span class="label">今週</span><span class="v num">${P.fmtMin(P.sumMin(es, P.weekStart(d), d))}</span><span class="s">${md(P.weekStart(d))}（月）から</span></div>
+    <div class="stat"><span class="label">今月</span><span class="v num">${P.fmtMin(P.sumMin(es, P.monthStart(d), d))}</span><span class="s">${P.toDate(d).getMonth() + 1}月</span></div>
+    <div class="stat"><span class="label">累計</span><span class="v num">${(P.sumMin(es) / 60).toFixed(1)}<small>時間</small></span><span class="s">全部の教材</span></div>
+  </div>
+  ${goalBox ? `<section class="panel"><h2>試験までの合計時間</h2>${goalBox}</section>` : '<div class="note">「目標を編集」で「勉強時間の目標」（例: 800時間）を入れると、試験までの合計時間の進み具合が出ます。</div>'}
+  <section class="panel"><div class="dhead"><h2>推移</h2>
+    <div class="seg tunit">${[['day', '日'], ['week', '週'], ['month', '月']].map(([k, t]) => `<label><input type="radio" name="tunit" value="${k}"${unit === k ? ' checked' : ''}><span>${t}</span></label>`).join('')}</div></div>
+    ${timeChart(P.series(es, unit, n, d), unit)}
+  </section>
+  <section class="panel"><h2>教材ごと <span class="label">累計</span></h2>${es.length ? bars(P.breakdown(es, e => e.mname)) : '<div class="sub">まだ記録がありません。教材のカードの「⏱ 計る」か「時間を入れる」で記録します。</div>'}</section>
+  <section class="panel"><h2>科目ごと <span class="label">累計。区切りのある教材の時間を、そのとき進めていた科目で集計（労基1・労基2 は「労基」にまとめる）</span></h2>${es.some(e => e.sec) ? bars(P.breakdown(es, e => P.subjectKey(e.sec))) : '<div class="sub">科目の区切りのある教材の記録がまだありません。</div>'}</section>`;
+}
 function header() {
   const acct = !cloudAvailable() ? '設定' : store.mode === 'cloud' ? '設定（同期中）' : '設定・ログイン';
   return `<div class="top">
@@ -417,7 +519,7 @@ function header() {
       <div class="today">今日<strong>${mdw(P.todayStr())}</strong></div>
       <button class="btn sm${store.mode === 'cloud' ? ' synced' : ''}" data-act="account">${acct}</button>
     </div>
-  </div>${store.error ? `<div class="note err">${esc(store.error)}</div>` : ''}${ui.newVer ? `<div class="note newver">新しい版（${esc(verText(ui.newVer))}）が公開されています。今は ${esc(VERSION)} です。<div class="actions"><button class="btn primary sm" data-act="reload">新しい版に切り替える</button></div></div>` : ''}`;
+  </div>${timerBar()}${store.error ? `<div class="note err">${esc(store.error)}</div>` : ''}${ui.newVer ? `<div class="note newver">新しい版（${esc(verText(ui.newVer))}）が公開されています。今は ${esc(VERSION)} です。<div class="actions"><button class="btn primary sm" data-act="reload">新しい版に切り替える</button></div></div>` : ''}`;
 }
 /** 公開されている最新の版を調べる（index.html の ?v= を読む）。違えば上に知らせる */
 async function checkNewVersion() {
@@ -463,6 +565,7 @@ function card(m, d) {
       <div class="meta"><span><b class="num">${avgRot(m, d).toFixed(1)}</b> / ${m.reps} 回転</span>${own}</div>
       <div class="meta"><span>${esc(paceText(m, d))}</span>${P.missStreak([m], d) >= 2 ? `<span class="miss-s">連続達成 -${P.missStreak([m], d)}日</span>` : ''}</div>
     </div>
+    ${t.finished ? '' : timeTools(m, d)}
     <button class="btn ghost more" data-act="open" data-id="${m.id}">詳しく見る・記録を直す →</button>
   </article>`;
 }
@@ -492,7 +595,7 @@ function home() {
     </div>`;
   }
   const loose = mats.filter(m => !goalOf(m));
-  return header() + (mats.length ? garageCard(mats, d) : '') + nag(mats, d)
+  return header() + (mats.length ? garageCard(mats, d) + timeStrip(mats, d) : '') + nag(mats, d)
     + goals.map(g => goalSection(g, matsOfGoal(g), d)).join('')
     + (loose.length ? `<section class="gsec"><div class="ghead"><div class="gname"><h2>目標なし</h2><span class="sub">「設定を変える」から目標に入れられます</span></div></div><div class="cards">${loose.map(m => card(m, d)).join('')}</div></section>` : '')
     + `<div class="actions"><button class="btn" data-act="addgoal">＋ 目標を作る</button><button class="btn" data-act="add">＋ 教材を登録する</button></div>`;
@@ -674,6 +777,7 @@ function detail() {
     ${rows ? `<div class="table-scroll"><table class="log"><thead><tr><th>日付</th><th>進んだところ</th><th>その日の量</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : '<div class="sub">まだ記録がありません。</div>'}
   </section>
   ${reviewPanel(m, d)}
+  ${timePanel(m, d)}
   <section class="panel">
     <h2>設定</h2>
     ${P.sectionsOf(m) ? `<div class="table-scroll"><table class="log"><thead><tr><th>区切り</th><th>範囲</th><th>数</th><th>開始日</th></tr></thead><tbody>${P.sectionsOf(m).map(sec => `<tr><td>${esc(sec.name)}</td><td>${range(m, sec.from, sec.to)}</td><td class="num">${sec.to - sec.from + 1}</td><td>${mdw(sec.start)}</td></tr>`).join('')}</tbody></table></div>` : ''}
@@ -787,6 +891,7 @@ function goalForm() {
       <div class="field full"><label for="g-name">目標の名前</label><input id="g-name" required maxlength="40" value="${esc(v.name)}" placeholder="例: 社労士試験 2027"></div>
       <div class="field"><label for="g-exam">試験日</label><input id="g-exam" type="date" required value="${v.examDate}"><span class="hint">「試験日と同じ」にした教材は、この日に合わせて計画します。試験日を変えると、その教材の計画も組み直します。</span></div>
       <div class="field"><label for="g-target">択一式の目標点（任意）</label><input id="g-target" type="number" min="1" max="70" inputmode="numeric" value="${esc(v.scoreTarget || '')}" placeholder="例: 50"><span class="hint">点数の記録のグラフに線を引きます。</span></div>
+      <div class="field"><label for="g-hours">勉強時間の目標（任意）</label><input id="g-hours" type="number" min="1" max="5000" inputmode="numeric" value="${esc(v.hoursTarget || '')}" placeholder="例: 800"><span class="hint">試験までの合計時間。「勉強時間」の画面に進み具合が出ます。</span></div>
       <div class="field full"><label>曜日ごとの量</label><div class="wds">${[1, 2, 3, 4, 5, 6, 0].map(wsel).join('')}</div>
         <span class="hint">この目標の教材の、曜日ごとのノルマの比率です。「×2」の日は「×1」の日の2倍、「休み」の日はノルマが出ません。例: 平日×1、土日×2.5（平日2時間・土日5時間のとき）。「復習」にチェックした曜日は、新しい分を出さずに復習だけにします（比率は復習の量に使います）。チェックを変えても、昨日までの達成は変わりません。</span></div>
       <div class="field full"><label>時期（任意）</label>
@@ -856,7 +961,7 @@ function account() {
 function render() {
   const app = document.getElementById('app');
   const y = window.scrollY;
-  const views = { detail, form, goal: goalView, goalform: goalForm, account, garage: garageView };
+  const views = { detail, form, goal: goalView, goalform: goalForm, account, garage: garageView, time: timeView };
   app.innerHTML = (views[ui.view] || home)() + `<footer class="foot">RPM 版 ${esc(VERSION)}</footer>`;
   if (ui.view === 'form') updatePreview();
   window.scrollTo(0, y);
@@ -882,6 +987,14 @@ document.addEventListener('click', e => {
   else if (act === 'editgoal') go('goalform', id);
   else if (act === 'account') go('account');
   else if (act === 'garage') go('garage');
+  else if (act === 'time') go('time');
+  else if (act === 'timerstart') {
+    const run = runningMat();
+    if (run) stopAndSave(run, false); // 同時に計るのは1つ。前のタイマーは記録して止める
+    saveMat(P.startTimer(m, Date.now(), curSection(m, P.todayStr())).m, `「${m.name}」を計り始めました`);
+  }
+  else if (act === 'timerstop') stopAndSave(byId(id), true);
+  else if (act === 'deltime') saveMat(P.removeTime(m, b.dataset.tid).m, '時間の記録を削除しました');
   else if (act === 'levelok') { ui.levelMsg = null; render(); }
   else if (act === 'askdel') { ui.confirmDel = true; render(); }
   else if (act === 'nodel') { ui.confirmDel = false; render(); }
@@ -930,6 +1043,7 @@ document.addEventListener('submit', e => {
   if (f.id === 'evform') return addEvent(f.dataset.goal);
   if (f.id === 'scoreform') return addScore(f.dataset.goal);
   if (f.dataset.rev) return addReview(f.dataset.rev, f.dataset.day);
+  if (f.dataset.time) return addTimeEntry(f.dataset.time);
   const id = f.dataset.rec;
   const m = id && byId(id);
   if (!m) return;
@@ -979,6 +1093,7 @@ document.addEventListener('change', e => {
     document.getElementById('sc-max').value = KINDS[k].max;
   }
   if (e.target.name === 'theme') setTheme(e.target.value);
+  if (e.target.name === 'tunit') { ui.timeUnit = e.target.value; render(); }
 });
 
 async function doLogin(mode) {
@@ -1019,6 +1134,7 @@ function saveGoalForm() {
   if (err) return toast(err); // 入力中の内容を消さないよう、描き直さずに知らせる
   const dayWeights = [0, 1, 2, 3, 4, 5, 6].map(i => Number(document.getElementById('g-w' + i).value));
   const scoreTarget = Number(document.getElementById('g-target').value) || null;
+  const hoursTarget = Number(document.getElementById('g-hours').value) || null;
   const revDays = [0, 1, 2, 3, 4, 5, 6].filter(i => document.getElementById('g-r' + i).checked);
   const badRev = revDays.find(i => dayWeights[i] === 0);
   if (badRev !== undefined) err = `${WD[badRev]}曜日は「休み」と「復習」の両方になっています。復習にするときは「×1」などを選んでください。`;
@@ -1030,9 +1146,21 @@ function saveGoalForm() {
   if (!err && badPh) err = `時期「${badPh.name || '（名前なし）'}」の名前・はじめ・終わりを入れてください（終わりは、はじめと同じ日か後）。`;
   if (err) return toast(err); // 入力中の内容を消さないよう、描き直さずに知らせる
   phases.sort((a, b) => (a.from < b.from ? -1 : 1));
-  const g = old ? { ...old, name, examDate, dayWeights, reviewHist, scoreTarget, phases } : { id: newId('g'), createdAt: Date.now(), name, examDate, dayWeights, reviewHist, scoreTarget, phases, events: [], scores: [] };
+  const g = old ? { ...old, name, examDate, dayWeights, reviewHist, scoreTarget, hoursTarget, phases } : { id: newId('g'), createdAt: Date.now(), name, examDate, dayWeights, reviewHist, scoreTarget, hoursTarget, phases, events: [], scores: [] };
   save('goals', g, old ? '目標を保存しました。教材の計画を組み直しました' : `目標「${name}」を作りました。教材を登録しましょう`);
   if (old) go('goal', g.id); else go('form', null, { goal: g.id });
+}
+function stopAndSave(m, say) {
+  const r = P.stopTimer(m, Date.now(), uid());
+  saveMat(r.m, say ? (r.min ? `${P.fmtMin(r.min)}を記録しました${r.min >= 360 ? '。長すぎるときは、教材の画面の「勉強時間」で削除して入れ直してください' : ''}` : '1分未満だったので記録しませんでした') : null);
+}
+function addTimeEntry(id) {
+  const m = byId(id);
+  const sel = document.getElementById('ts-' + id);
+  const res = P.addTime(m, { id: uid(), date: document.getElementById('td-' + id).value, min: Number(document.getElementById('tm-' + id).value), sec: sel ? sel.value : null, src: 'manual' });
+  if (res.error) return toast(res.error);
+  const e = res.m.times[res.m.times.length - 1];
+  saveMat(res.m, `${mdw(e.date)}に${P.fmtMin(e.min)}を記録しました`);
 }
 function addReview(id, day) {
   const m = byId(id);
@@ -1167,5 +1295,6 @@ function checkDay() { if (P.todayStr() !== shownDay) { shownDay = P.todayStr(); 
 setInterval(checkDay, 60000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { checkDay(); checkNewVersion(); } });
 setTimeout(checkNewVersion, 3000);
+setInterval(() => { const el = document.getElementById('timer-clock'); if (el) el.textContent = hms(Date.now() - Number(el.dataset.start)); }, 1000);
 
 store.init();
